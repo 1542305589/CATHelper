@@ -74,19 +74,21 @@ func Detect(values []float64, ratioThreshold float64, highIsAnomaly bool) []Resu
 
 // DiagnoseEntry is one data point's diagnostic at a single kmeans level.
 type DiagnoseEntry struct {
-	Index   int     // index into the original input values
-	Value   float64 // original value
-	Cluster int     // cluster id at this level (-1 when the value was filtered out)
-	Ratio   float64 // ratio to the baseline cluster mean (0 when not on the anomaly side)
-	Flagged bool    // ratio > ratioThreshold
+	Index      int     // index into the original input values
+	Value      float64 // original value
+	Cluster    int     // cluster id at this level (-1 when the value was filtered out)
+	Ratio      float64 // cluster mean / baseline cluster mean
+	ValueRatio float64 // this value / baseline cluster mean (0 when filtered)
+	Flagged    bool    // ratio > ratioThreshold
 }
 
 // Diagnose runs one top-level kmeans level on values and reports EVERY point's
 // cluster, ratio and flag — the debug counterpart of Detect, showing why a
-// point was or wasn't flagged. Values ≤ 0 are filtered (Cluster = -1, Ratio 0).
-// Ratio is cluster mean / baseline mean for every point (normal points sit
-// near 1.0, filtered 0); Flagged is true when the ratio exceeds the ratio
-// threshold on the max side, or falls below its reciprocal on the min side.
+// point was or wasn't flagged. Values ≤ 0 are filtered (Cluster = -1, ratios 0).
+// Ratio is cluster mean / baseline mean; ValueRatio is the point's own value /
+// baseline mean (normal points sit near 1.0). Flagged is true when Ratio
+// exceeds the ratio threshold on the max side, or falls below its reciprocal
+// on the min side.
 // It does not recurse, so the flagged set is the first-level decision only.
 func Diagnose(values []float64, ratioThreshold float64, highIsAnomaly bool) []DiagnoseEntry {
 	entries := make([]DiagnoseEntry, len(values))
@@ -130,6 +132,7 @@ func Diagnose(values []float64, ratioThreshold float64, highIsAnomaly bool) []Di
 		// < 0.5 with the default threshold 2.0).
 		ratio := m / baseMean
 		entries[i].Ratio = ratio
+		entries[i].ValueRatio = entries[i].Value / baseMean
 		if highIsAnomaly {
 			entries[i].Flagged = ratio > ratioThreshold
 		} else {

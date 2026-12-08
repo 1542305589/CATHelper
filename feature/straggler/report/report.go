@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/clustering"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/config"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/profiling/detector"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/utils"
@@ -97,7 +98,7 @@ func GenerateReport(
 	// ZP_Kernel section.
 	if kernelData, ok := stepData["ZP_Kernel"]; ok {
 		abnormal := abnormalSingleRanks(detectionResult["cal"])
-		sb.WriteString(metricSection("计算类算子耗时排序", kernelData, abnormal))
+		sb.WriteString(metricSection("计算类算子耗时排序", kernelData, abnormal, config.CalThreshold))
 		sb.WriteString("\n")
 	}
 
@@ -137,7 +138,7 @@ func GenerateReport(
 // Section builders
 // ---------------------------------------------------------------------------
 
-func metricSection(metricName string, data map[int]float64, abnormalRanks map[int]bool) string {
+func metricSection(metricName string, data map[int]float64, abnormalRanks map[int]bool, threshold float64) string {
 	valid := filterValid(data)
 	if len(valid) == 0 {
 		return ""
@@ -155,6 +156,22 @@ func metricSection(metricName string, data map[int]float64, abnormalRanks map[in
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].value > sorted[j].value })
 
 	maxVal := sorted[0].value
+	baseline := valid[minValue(valid)]
+	ranks := make([]int, 0, len(valid))
+	for rank := range valid {
+		ranks = append(ranks, rank)
+	}
+	sort.Ints(ranks)
+	rankValues := make([]float64, len(ranks))
+	for i, rank := range ranks {
+		rankValues[i] = valid[rank]
+	}
+	valueRatios := make(map[int]float64, len(ranks))
+	if threshold > 0 {
+		for i, entry := range clustering.Diagnose(rankValues, threshold, true) {
+			valueRatios[ranks[i]] = entry.ValueRatio
+		}
+	}
 
 	var sb strings.Builder
 	sb.WriteString(sepLine(metricName, 80))
@@ -178,19 +195,24 @@ func metricSection(metricName string, data map[int]float64, abnormalRanks map[in
 		fmtNs(maxVal), fmtNs(sorted[len(sorted)-1].value),
 		fmtNs(mean(values)), fmtNs(med)))
 
-	sb.WriteString("  " + padEnd("#", 4) + "  " + padEnd("Rank", 6) + "  " + padStart("耗时", 12) + "  " + padStart("劣化指数", 10) + "  柱状图\n")
-	sb.WriteString("  " + strings.Repeat("-", 4) + "  " + strings.Repeat("-", 6) + "  " + strings.Repeat("-", 12) + "  " + strings.Repeat("-", 10) + "  " + strings.Repeat("-", barMaxWidth) + "\n")
+	sb.WriteString("  " + padEnd("#", 4) + "  " + padEnd("Rank", 6) + "  " + padStart("耗时", 12) + "  " + padStart("相对倍数", 10) + "  " + padStart("劣化指数", 10) + "  柱状图\n")
+	sb.WriteString("  " + strings.Repeat("-", 4) + "  " + strings.Repeat("-", 6) + "  " + strings.Repeat("-", 12) + "  " + strings.Repeat("-", 10) + "  " + strings.Repeat("-", 10) + "  " + strings.Repeat("-", barMaxWidth) + "\n")
 
+	starred := false
 	printRank := func(idx int, kv kv) {
-		deg := kv.value / valid[minValue(valid)]
-		if deg == 0 {
-			deg = 1
+		rel := kv.value / baseline
+		if rel == 0 {
+			rel = 1
 		}
+		degIdx := valueRatios[kv.rank]
 		marker := ""
 		if abnormalRanks[kv.rank] {
 			marker = " ***"
+		} else if threshold > 0 && degIdx >= threshold {
+			marker = " *"
+			starred = true
 		}
-		sb.WriteString("  " + padEnd(strconv.Itoa(idx+1), 4) + "  " + padEnd(strconv.Itoa(kv.rank), 6) + "  " + padStart(fmtNs(kv.value), 12) + "  " + padStart(fmt.Sprintf("%.2fx", deg), 10) + "  " + bar(kv.value, maxVal) + marker + "\n")
+		sb.WriteString("  " + padEnd(strconv.Itoa(idx+1), 4) + "  " + padEnd(strconv.Itoa(kv.rank), 6) + "  " + padStart(fmtNs(kv.value), 12) + "  " + padStart(fmt.Sprintf("%.2fx", rel), 10) + "  " + padStart(fmt.Sprintf("%.2fx", degIdx), 10) + "  " + bar(kv.value, maxVal) + marker + "\n")
 	}
 
 	for i, kv := range top {
@@ -203,6 +225,10 @@ func metricSection(metricName string, data map[int]float64, abnormalRanks map[in
 
 	for i, kv := range bottom {
 		printRank(len(sorted)-len(bottom)+i, kv)
+	}
+
+	if starred {
+		sb.WriteString("\n  注：标有 * 但未计入异常的卡，其劣化指数已达到阈值，但在递归 kmeans 中被更劣化的卡排除了。\n")
 	}
 
 	return sb.String()
