@@ -138,6 +138,10 @@ func GenerateReport(
 // Section builders
 // ---------------------------------------------------------------------------
 
+// metricSection renders a per-rank table. "相对倍数" is value/min (the old
+// display), while "劣化指数" is the actual kmeans decision metric: cluster mean
+// / baseline mean. A rank whose cluster degradation reaches the threshold but
+// was excluded by recursive refinement is marked with a single star.
 func metricSection(metricName string, data map[int]float64, abnormalRanks map[int]bool, threshold float64) string {
 	valid := filterValid(data)
 	if len(valid) == 0 {
@@ -166,10 +170,10 @@ func metricSection(metricName string, data map[int]float64, abnormalRanks map[in
 	for i, rank := range ranks {
 		rankValues[i] = valid[rank]
 	}
-	valueRatios := make(map[int]float64, len(ranks))
+	degradations := make(map[int]float64, len(ranks))
 	if threshold > 0 {
 		for i, entry := range clustering.Diagnose(rankValues, threshold, true) {
-			valueRatios[ranks[i]] = entry.ValueRatio
+			degradations[ranks[i]] = entry.Ratio
 		}
 	}
 
@@ -204,7 +208,7 @@ func metricSection(metricName string, data map[int]float64, abnormalRanks map[in
 		if rel == 0 {
 			rel = 1
 		}
-		degIdx := valueRatios[kv.rank]
+		degIdx := degradations[kv.rank]
 		marker := ""
 		if abnormalRanks[kv.rank] {
 			marker = " ***"
@@ -212,7 +216,7 @@ func metricSection(metricName string, data map[int]float64, abnormalRanks map[in
 			marker = " *"
 			starred = true
 		}
-		sb.WriteString("  " + padEnd(strconv.Itoa(idx+1), 4) + "  " + padEnd(strconv.Itoa(kv.rank), 6) + "  " + padStart(fmtNs(kv.value), 12) + "  " + padStart(fmt.Sprintf("%.2fx", rel), 10) + "  " + padStart(fmt.Sprintf("%.2fx", degIdx), 10) + "  " + bar(kv.value, maxVal) + marker + "\n")
+		sb.WriteString("  " + padEnd(strconv.Itoa(idx+1), 4) + "  " + padEnd(strconv.Itoa(kv.rank), 6) + "  " + padStart(fmtNs(kv.value), 12) + "  " + padStart(fmt.Sprintf("%.2fx", rel), 10) + "  " + padStart(fmt.Sprintf("%.3fx", degIdx), 10) + "  " + bar(kv.value, maxVal) + marker + "\n")
 	}
 
 	for i, kv := range top {

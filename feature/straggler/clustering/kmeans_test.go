@@ -81,21 +81,6 @@ func TestDetectMinDirection(t *testing.T) {
 // 40s. Ratio = value / FIRST baseline (10), so the 60 reports 6.0. With a
 // threshold ≥ 1.5 the deeper split is silent (60/40 = 1.5 is not strictly
 // greater), so the parent survives instead.
-func TestDiagnoseValueRatio(t *testing.T) {
-	vals := []float64{10, 10, 10, 10, 40, 40, 60}
-	entries := Diagnose(vals, 1.3, true)
-	want := map[int]float64{0: 1.0, 1: 1.0, 2: 1.0, 3: 1.0, 4: 4.0, 5: 4.0, 6: 6.0}
-	for _, e := range entries {
-		w, ok := want[e.Index]
-		if !ok {
-			continue
-		}
-		if math.Abs(e.ValueRatio-w) > 1e-9 {
-			t.Errorf("index %d ValueRatio = %v, want %v", e.Index, e.ValueRatio, w)
-		}
-	}
-}
-
 func TestDetectRecursiveReplacement(t *testing.T) {
 	vals := []float64{10, 10, 10, 10, 40, 40, 60}
 	res := Detect(vals, 1.3, true)

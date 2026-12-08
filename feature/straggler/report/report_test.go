@@ -7,6 +7,34 @@ import (
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/clustering"
 )
 
+func TestMetricSectionActualExampleExplainsNoDetection(t *testing.T) {
+	values := []float64{63200, 59700, 56990, 56700, 56040, 55850, 55570, 55340}
+	data := make(map[int]float64, len(values))
+	for i, v := range values {
+		data[i] = v
+	}
+	out := metricSection("计算类算子耗时排序", data, map[int]bool{}, 1.10)
+	var row string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "63.20us") && strings.Contains(line, "1.14x") {
+			row = line
+			break
+		}
+	}
+	if row == "" {
+		t.Fatalf("missing 63.20us row:\n%s", out)
+	}
+	if !strings.Contains(row, "1.14x") || !strings.Contains(row, "1.096x") {
+		t.Fatalf("row should show relative 1.14x and cluster degradation 1.096x:\n%s", row)
+	}
+	if strings.HasSuffix(strings.TrimSpace(row), "*") {
+		t.Fatalf("cluster degradation 1.096 < 1.10 must not be starred:\n%s", row)
+	}
+	if strings.Contains(out, "递归 kmeans") {
+		t.Fatalf("no excluded-over-threshold card, footnote must be absent:\n%s", out)
+	}
+}
+
 func TestMetricSectionShowsRelativeAndDegradation(t *testing.T) {
 	values := []float64{10, 10, 10, 10, 40, 40, 60}
 	data := make(map[int]float64, len(values))
@@ -37,8 +65,8 @@ func TestMetricSectionShowsRelativeAndDegradation(t *testing.T) {
 	if row40Count != 2 {
 		t.Fatalf("expected two 40ns rows, got %d:\n%s", row40Count, out)
 	}
-	if strings.Count(row40, "4.00x") != 2 {
-		t.Fatalf("row should show relative and degradation 4.00x:\n%s", row40)
+	if strings.Count(row40, "4.00x") != 1 || strings.Count(row40, "4.667x") != 1 {
+		t.Fatalf("row should show relative 4.00x and cluster degradation 4.667x:\n%s", row40)
 	}
 	if !strings.HasSuffix(strings.TrimSpace(row40), "*") || strings.HasSuffix(strings.TrimSpace(row40), "***") {
 		t.Fatalf("excluded 40 row should have a single star:\n%s", row40)
