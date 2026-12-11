@@ -98,7 +98,8 @@ func GenerateReport(
 	// ZP_Kernel section.
 	if kernelData, ok := stepData["ZP_Kernel"]; ok {
 		abnormal := abnormalSingleRanks(detectionResult["cal"])
-		sb.WriteString(metricSection("计算类算子耗时排序", kernelData, abnormal, config.CalThreshold))
+		_, calGroups := detector.GetCalDetectionGroup(parallels, validRanks)
+		sb.WriteString(metricSection("计算类算子耗时排序", kernelData, abnormal, config.CalThreshold, calGroups))
 		sb.WriteString("\n")
 	}
 
@@ -142,7 +143,7 @@ func GenerateReport(
 // display), while "劣化指数" is the actual kmeans decision metric: cluster mean
 // / baseline mean. A rank whose cluster degradation reaches the threshold but
 // was excluded by recursive refinement is marked with a single star.
-func metricSection(metricName string, data map[int]float64, abnormalRanks map[int]bool, threshold float64) string {
+func metricSection(metricName string, data map[int]float64, abnormalRanks map[int]bool, threshold float64, calGroups [][]int) string {
 	valid := filterValid(data)
 	if len(valid) == 0 {
 		return ""
@@ -161,19 +162,33 @@ func metricSection(metricName string, data map[int]float64, abnormalRanks map[in
 
 	maxVal := sorted[0].value
 	baseline := valid[minValue(valid)]
-	ranks := make([]int, 0, len(valid))
-	for rank := range valid {
-		ranks = append(ranks, rank)
-	}
-	sort.Ints(ranks)
-	rankValues := make([]float64, len(ranks))
-	for i, rank := range ranks {
-		rankValues[i] = valid[rank]
-	}
-	degradations := make(map[int]float64, len(ranks))
+	// Degradation must be computed inside the same cal groups the detector
+	// used. A global recomputation over all valid ranks can mark cards that the
+	// detector never evaluated (e.g. ranks from another parallel group).
+	degradations := make(map[int]float64)
 	if threshold > 0 {
-		for i, entry := range clustering.Diagnose(rankValues, threshold, true) {
-			degradations[ranks[i]] = entry.Ratio
+		for _, group := range calGroups {
+			groupRanks := make([]int, 0, len(group))
+			groupValues := make([]float64, 0, len(group))
+			complete := true
+			for _, rank := range group {
+				v, ok := valid[rank]
+				if !ok || v <= 0 {
+					complete = false
+					break
+				}
+				groupRanks = append(groupRanks, rank)
+				groupValues = append(groupValues, v)
+			}
+			if !complete || len(groupRanks) < 2 {
+				continue
+			}
+			for i, entry := range clustering.Diagnose(groupValues, threshold, true) {
+				rank := groupRanks[i]
+				if entry.Ratio > degradations[rank] {
+					degradations[rank] = entry.Ratio
+				}
+			}
 		}
 	}
 
@@ -203,20 +218,27 @@ func metricSection(metricName string, data map[int]float64, abnormalRanks map[in
 	sb.WriteString("  " + strings.Repeat("-", 4) + "  " + strings.Repeat("-", 6) + "  " + strings.Repeat("-", 12) + "  " + strings.Repeat("-", 10) + "  " + strings.Repeat("-", 10) + "  " + strings.Repeat("-", barMaxWidth) + "\n")
 
 	starred := false
+	unevaluated := false
 	printRank := func(idx int, kv kv) {
 		rel := kv.value / baseline
 		if rel == 0 {
 			rel = 1
 		}
-		degIdx := degradations[kv.rank]
+		degIdx, evaluated := degradations[kv.rank]
+		degText := "—"
+		if evaluated {
+			degText = fmt.Sprintf("%.3fx", degIdx)
+		} else {
+			unevaluated = true
+		}
 		marker := ""
 		if abnormalRanks[kv.rank] {
 			marker = " ***"
-		} else if threshold > 0 && degIdx >= threshold {
+		} else if evaluated && threshold > 0 && degIdx >= threshold {
 			marker = " *"
 			starred = true
 		}
-		sb.WriteString("  " + padEnd(strconv.Itoa(idx+1), 4) + "  " + padEnd(strconv.Itoa(kv.rank), 6) + "  " + padStart(fmtNs(kv.value), 12) + "  " + padStart(fmt.Sprintf("%.2fx", rel), 10) + "  " + padStart(fmt.Sprintf("%.3fx", degIdx), 10) + "  " + bar(kv.value, maxVal) + marker + "\n")
+		sb.WriteString("  " + padEnd(strconv.Itoa(idx+1), 4) + "  " + padEnd(strconv.Itoa(kv.rank), 6) + "  " + padStart(fmtNs(kv.value), 12) + "  " + padStart(fmt.Sprintf("%.2fx", rel), 10) + "  " + padStart(degText, 10) + "  " + bar(kv.value, maxVal) + marker + "\n")
 	}
 
 	for i, kv := range top {
@@ -233,6 +255,9 @@ func metricSection(metricName string, data map[int]float64, abnormalRanks map[in
 
 	if starred {
 		sb.WriteString("\n  注：标有 * 但未计入异常的卡，其劣化指数已达到阈值，但在递归 kmeans 中被更劣化的卡排除了。\n")
+	}
+	if unevaluated {
+		sb.WriteString("\n  注：劣化指数为 — 的 rank 未参与 cal 检测（不在 cal 检测组，或组内数据不完整）。\n")
 	}
 
 	return sb.String()
