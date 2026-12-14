@@ -37,6 +37,37 @@ func TestMetricSectionActualExampleExplainsNoDetection(t *testing.T) {
 	}
 }
 
+func TestGenerateReportCommUsesBandwidth(t *testing.T) {
+	old := config.Current()
+	config.Apply(config.DefaultThresholds())
+	defer config.Apply(old)
+
+	stepData := map[string]map[int]float64{
+		"tp_allReduce_20480": {0: 5.0, 1: 5.0, 2: 20.0, 3: 20.0},
+	}
+	parallels := map[string][][]int{"tp": {{0, 1}, {2, 3}}}
+	valid := []int{0, 1, 2, 3}
+	result := config.NewDegradationData()
+	detector.DetectSlowDomainByBandwidth(parallels, stepData, result)
+	out := GenerateReport(stepData, parallels, valid, result, "test")
+
+	if !strings.Contains(out, "带宽(G elem/s)") || !strings.Contains(out, "opType: allReduce") {
+		t.Fatalf("comm report must show bandwidth/opType:\n%s", out)
+	}
+	if !strings.Contains(out, "[0, 1]") || !strings.Contains(out, "[2, 3]") {
+		t.Fatalf("missing group rows:\n%s", out)
+	}
+	if !strings.Contains(out, "5.00") || !strings.Contains(out, "20.00") {
+		t.Fatalf("missing representative bandwidths:\n%s", out)
+	}
+	if !strings.Contains(out, "4.00x") {
+		t.Fatalf("relative multiple should be max/group bandwidth = 4.00x:\n%s", out)
+	}
+	if strings.Contains(out, "tp_Duration") {
+		t.Fatalf("comm report must not use Duration:\n%s", out)
+	}
+}
+
 func TestGenerateReportSplitsCalGroups(t *testing.T) {
 	old := config.Current()
 	th := config.DefaultThresholds()

@@ -1,6 +1,7 @@
 package detector
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 
@@ -35,39 +36,64 @@ type bwEntry struct {
 // The representative-count floor (config.SlowCommCountFloor, default 10240)
 // treats smaller counts as noise even within the -50% window.
 
-// DetectSlowDomainByBandwidth flags slow communication groups per collective
-// parallel domain using the shared kmeans detector. A group must be anomalous
-// on every opType to be reported (reusing comm_domain_result).
-func DetectSlowDomainByBandwidth(parallels map[string][][]int, stepData map[string]map[int]float64, localResult config.DegradationData) {
-	ratio := config.CommThreshold
+// CommGroupBandwidth is one group's representative bandwidth for one opType.
+// It is the diagnostic form used by both detection and the text report.
+type CommGroupBandwidth struct {
+	Group       []int
+	GroupKey    string
+	OpType      string
+	Count       int
+	Bandwidth   float64
+	Degradation float64 // baseline bandwidth / this bandwidth; >0 only when Flagged
+	Flagged     bool    // anomalous for this opType
+	Abnormal    bool    // anomalous for every opType (final slow-comm group)
+}
+
+// CommDomainBandwidth is the per-domain bandwidth comparison used by the
+// detector. Only groups kept by the representative-count filter are included.
+type CommDomainBandwidth struct {
+	Domain  string
+	OpTypes []string
+	Groups  []CommGroupBandwidth
+}
+
+// AnalyzeCommBandwidth computes the per-domain, per-opType group bandwidth
+// comparison used by DetectSlowDomainByBandwidth. It exposes the exact same
+// representative selection, count filter and kmeans decision so the report
+// cannot show a different metric (e.g. Duration) from the detector.
+func AnalyzeCommBandwidth(parallels map[string][][]int, stepData map[string]map[int]float64, ratio float64) []CommDomainBandwidth {
 	if ratio <= 0 {
 		ratio = 1.3
 	}
+	domains := make([]string, 0, len(parallels))
+	for domain := range parallels {
+		domains = append(domains, domain)
+	}
+	sort.Strings(domains)
 
-	for domain, groups := range parallels {
-		if domain == ppParallelDomainName || domain == "embd" {
+	var out []CommDomainBandwidth
+	for _, domain := range domains {
+		groups := parallels[domain]
+		if domain == ppParallelDomainName || domain == "embd" || len(groups) < 2 {
 			continue
 		}
-		if len(groups) < 2 {
-			continue
-		}
 
-		// Per-group bandwidth entries (each group may miss some combos).
 		groupBWs := make([][]bwEntry, len(groups))
 		for i, group := range groups {
 			groupBWs[i] = bwSetForGroup(domain, group, stepData)
 		}
-
 		opTypes := collectOpTypes(groupBWs)
 		if len(opTypes) == 0 {
 			continue
 		}
-
-		// anomalous[groupIdx][opType] = degradation (>1), only for flagged
-		// (group, opType) pairs.
-		anomalous := make(map[int]map[string]float64)
-
+		opTypeList := make([]string, 0, len(opTypes))
 		for opType := range opTypes {
+			opTypeList = append(opTypeList, opType)
+		}
+		sort.Strings(opTypeList)
+
+		stat := CommDomainBandwidth{Domain: domain, OpTypes: opTypeList}
+		for _, opType := range opTypeList {
 			// Representative per group: the entry with the largest count.
 			type rep struct {
 				groupIdx int
@@ -93,8 +119,6 @@ func DetectSlowDomainByBandwidth(parallels map[string][][]int, stepData map[stri
 				continue
 			}
 
-			// Keep only groups within -50% of the largest representative count
-			// AND whose count exceeds the floor (small counts are noise).
 			maxCount := 0
 			for _, r := range reps {
 				if r.count > maxCount {
@@ -102,7 +126,6 @@ func DetectSlowDomainByBandwidth(parallels map[string][][]int, stepData map[stri
 				}
 			}
 			half := float64(maxCount) * 0.5
-
 			var kept []rep
 			for _, r := range reps {
 				if float64(r.count) >= half && r.count > config.SlowCommCountFloor {
@@ -113,34 +136,73 @@ func DetectSlowDomainByBandwidth(parallels map[string][][]int, stepData map[stri
 				continue
 			}
 
-			// Cluster the remaining representative bandwidths (min direction).
 			bws := make([]float64, len(kept))
 			for i, r := range kept {
 				bws[i] = r.bw
 			}
+			flagged := make(map[int]float64)
 			for _, r := range clustering.Detect(bws, ratio, false) {
-				gi := kept[r.Index].groupIdx
-				deg := 1.0 / r.Ratio // baseline/value → >1, larger = slower
-				if anomalous[gi] == nil {
-					anomalous[gi] = map[string]float64{}
-				}
-				anomalous[gi][opType] = deg
+				flagged[kept[r.Index].groupIdx] = 1.0 / r.Ratio
+			}
+			for _, r := range kept {
+				deg := flagged[r.groupIdx]
+				stat.Groups = append(stat.Groups, CommGroupBandwidth{
+					Group:       append([]int(nil), groups[r.groupIdx]...),
+					GroupKey:    commGroupKey(groups[r.groupIdx]),
+					OpType:      opType,
+					Count:       r.count,
+					Bandwidth:   r.bw,
+					Degradation: deg,
+					Flagged:     deg > 0,
+				})
 			}
 		}
 
-		// Report only groups anomalous on EVERY opType of the domain, with the
-		// largest degradation across those opTypes.
-		for gi, opDegs := range anomalous {
-			if len(opDegs) != len(opTypes) {
+		// A group is a final slow-comm group only when flagged on every opType.
+		flaggedCount := make(map[string]int)
+		for _, row := range stat.Groups {
+			if row.Flagged {
+				flaggedCount[row.GroupKey]++
+			}
+		}
+		for i := range stat.Groups {
+			stat.Groups[i].Abnormal = flaggedCount[stat.Groups[i].GroupKey] == len(opTypeList)
+		}
+		if len(stat.Groups) > 0 {
+			out = append(out, stat)
+		}
+	}
+	return out
+}
+
+func commGroupKey(ranks []int) string {
+	sorted := append([]int(nil), ranks...)
+	sort.Ints(sorted)
+	parts := make([]string, len(sorted))
+	for i, rank := range sorted {
+		parts[i] = strconv.Itoa(rank)
+	}
+	return strings.Join(parts, ",")
+}
+
+// DetectSlowDomainByBandwidth flags slow communication groups per collective
+// parallel domain using the shared kmeans detector. A group must be anomalous
+// on every opType to be reported (reusing comm_domain_result).
+func DetectSlowDomainByBandwidth(parallels map[string][][]int, stepData map[string]map[int]float64, localResult config.DegradationData) {
+	for _, stat := range AnalyzeCommBandwidth(parallels, stepData, config.CommThreshold) {
+		best := make(map[string]float64)
+		groups := make(map[string][]int)
+		for _, row := range stat.Groups {
+			if !row.Abnormal {
 				continue
 			}
-			maxDeg := 0.0
-			for _, deg := range opDegs {
-				if deg > maxDeg {
-					maxDeg = deg
-				}
+			groups[row.GroupKey] = row.Group
+			if row.Degradation > best[row.GroupKey] {
+				best[row.GroupKey] = row.Degradation
 			}
-			localResult.AddGroup("comm", groups[gi], maxDeg)
+		}
+		for key, deg := range best {
+			localResult.AddGroup("comm", groups[key], deg)
 		}
 	}
 }

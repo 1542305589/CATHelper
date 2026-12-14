@@ -35,6 +35,49 @@ func TestParseBandwidthCol(t *testing.T) {
 	}
 }
 
+func TestAnalyzeCommBandwidthUsesBandwidth(t *testing.T) {
+	resetSlowCommConfig()
+	parallels := map[string][][]int{"tp": {{0, 1}, {2, 3}}}
+	stepData := map[string]map[int]float64{
+		"tp_allReduce_20480": {0: 5.0, 1: 5.0, 2: 20.0, 3: 20.0},
+	}
+	stats := AnalyzeCommBandwidth(parallels, stepData, 1.3)
+	if len(stats) != 1 || stats[0].Domain != "tp" {
+		t.Fatalf("stats = %+v, want one tp domain", stats)
+	}
+	if len(stats[0].Groups) != 2 {
+		t.Fatalf("groups = %+v, want 2", stats[0].Groups)
+	}
+	slow := stats[0].Groups[0]
+	if slow.GroupKey != "0,1" || slow.Count != 20480 || slow.Bandwidth != 5 || !slow.Flagged || !slow.Abnormal {
+		t.Fatalf("slow row = %+v, want 0,1/20480/5/flagged/abnormal", slow)
+	}
+	fast := stats[0].Groups[1]
+	if fast.GroupKey != "2,3" || fast.Flagged || fast.Abnormal {
+		t.Fatalf("fast row = %+v, want 2,3/not flagged/not abnormal", fast)
+	}
+}
+
+func TestAnalyzeCommBandwidthNeedsEveryOpType(t *testing.T) {
+	resetSlowCommConfig()
+	parallels := map[string][][]int{"tp": {{0, 1}, {2, 3}}}
+	stepData := map[string]map[int]float64{
+		"tp_allReduce_20480": {0: 5.0, 1: 5.0, 2: 20.0, 3: 20.0},
+		"tp_allGather_20480": {0: 20.0, 1: 20.0, 2: 5.0, 3: 5.0},
+	}
+	stats := AnalyzeCommBandwidth(parallels, stepData, 1.3)
+	for _, row := range stats[0].Groups {
+		if row.Abnormal {
+			t.Fatalf("group %s must not be final abnormal (only one opType): %+v", row.GroupKey, row)
+		}
+	}
+	res := config.NewDegradationData()
+	DetectSlowDomainByBandwidth(parallels, stepData, res)
+	if len(res["comm"]) != 0 {
+		t.Fatalf("comm = %v, want empty (not anomalous on every opType)", res["comm"])
+	}
+}
+
 // TestDetectSlowDomainByBandwidth flags the low-bandwidth group via kmeans.
 func TestDetectSlowDomainByBandwidth(t *testing.T) {
 	resetSlowCommConfig()

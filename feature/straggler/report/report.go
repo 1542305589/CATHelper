@@ -138,19 +138,13 @@ func GenerateReport(
 	}
 
 	// Communication sections (skipped in degraded mode: no input data).
-	// Slow communication is compared PER GROUP, never per rank, so there is
-	// no per-rank "总通信时间" ranking — only the per-domain group tables.
+	// Slow communication is detected on large-packet group bandwidth, NOT on
+	// group duration; use the detector's own per-opType bandwidth comparison so
+	// the report and the anomaly decision cannot diverge.
 	if !calOnly {
-		for domain, groups := range parallels {
-			if domain == "pp" || domain == "embd" {
-				continue
-			}
-			colName := domain + "_Duration"
-			if commData, ok := stepData[colName]; ok {
-				abnormalGroups := abnormalCommGroups(detectionResult["comm"])
-				sb.WriteString(commSection(domain, groups, commData, abnormalGroups))
-				sb.WriteString("\n")
-			}
+		for _, stat := range detector.AnalyzeCommBandwidth(parallels, stepData, config.CommThreshold) {
+			sb.WriteString(commBandwidthSection(stat))
+			sb.WriteString("\n")
 		}
 	}
 
@@ -263,89 +257,68 @@ func metricSection(metricName string, data map[int]float64, abnormalRanks map[in
 	return sb.String()
 }
 
-func commSection(domainName string, domainGroups [][]int, commData map[int]float64, abnormalGroups map[string]bool) string {
+func commBandwidthSection(stat detector.CommDomainBandwidth) string {
+	if len(stat.Groups) == 0 || len(stat.OpTypes) == 0 {
+		return ""
+	}
 	var sb strings.Builder
-	sb.WriteString(sepLine(domainName+" 通信域分组对比", 80))
+	sb.WriteString(sepLine(stat.Domain+" 通信域分组对比", 80))
 
-	// Sort groups lexicographically.
-	sortedGroups := make([][]int, len(domainGroups))
-	for i, g := range domainGroups {
-		sg := make([]int, len(g))
-		copy(sg, g)
-		sort.Ints(sg)
-		sortedGroups[i] = sg
-	}
-	sort.Slice(sortedGroups, func(i, j int) bool {
-		for k := 0; k < len(sortedGroups[i]) && k < len(sortedGroups[j]); k++ {
-			if sortedGroups[i][k] != sortedGroups[j][k] {
-				return sortedGroups[i][k] < sortedGroups[j][k]
+	for _, opType := range stat.OpTypes {
+		var rows []detector.CommGroupBandwidth
+		for _, row := range stat.Groups {
+			if row.OpType == opType {
+				rows = append(rows, row)
 			}
 		}
-		return len(sortedGroups[i]) < len(sortedGroups[j])
-	})
-
-	var maxMin float64
-	var minOverall float64
-	type groupStat struct {
-		group    []int
-		min      float64
-		abnormal bool
-	}
-	var stats []groupStat
-
-	for _, g := range sortedGroups {
-		var vals []float64
-		for _, r := range g {
-			if v, ok := commData[r]; ok {
-				vals = append(vals, v)
-			}
-		}
-		if len(vals) == 0 {
+		if len(rows) == 0 {
 			continue
 		}
-		sort.Float64s(vals)
-		mn := vals[0]
-
-		// Check if abnormal.
-		key := joinInts(g, ",")
-		ab := abnormalGroups[key]
-
-		stats = append(stats, groupStat{group: g, min: mn, abnormal: ab})
-		if mn > maxMin {
-			maxMin = mn
+		sb.WriteString(fmt.Sprintf("  opType: %s（每组取最大 count 的代表带宽）\n", opType))
+		maxBW := 0.0
+		for _, row := range rows {
+			if row.Bandwidth > maxBW {
+				maxBW = row.Bandwidth
+			}
 		}
-		if minOverall == 0 || mn < minOverall {
-			minOverall = mn
+		if maxBW <= 0 {
+			maxBW = 1
 		}
-	}
+		sort.Slice(rows, func(i, j int) bool {
+			if rows[i].Bandwidth != rows[j].Bandwidth {
+				return rows[i].Bandwidth < rows[j].Bandwidth
+			}
+			return rows[i].GroupKey < rows[j].GroupKey
+		})
 
-	if maxMin == 0 {
-		maxMin = 1
-	}
-	if minOverall == 0 {
-		minOverall = 1
-	}
+		sb.WriteString("  " + padEnd("Group", 20) + "  " + padStart("count", 10) + "  " + padStart("带宽(G elem/s)", 16) + "  " + padStart("相对倍数", 10) + "  " + padStart("劣化指数", 10) + "  柱状图\n")
+		sb.WriteString("  " + strings.Repeat("-", 20) + "  " + strings.Repeat("-", 10) + "  " + strings.Repeat("-", 16) + "  " + strings.Repeat("-", 10) + "  " + strings.Repeat("-", 10) + "  " + strings.Repeat("-", barMaxWidth) + "\n")
 
-	// Sort by cost descending (same as the compute ranking) so the slowest group
-	// is on top, rather than leaving the lexicographic group order.
-	sort.Slice(stats, func(i, j int) bool { return stats[i].min > stats[j].min })
-
-	sb.WriteString("  " + padEnd("Group", 20) + "  " + padStart("耗时", 12) + "  " + padStart("劣化指数", 10) + "  柱状图\n")
-	sb.WriteString("  " + strings.Repeat("-", 20) + "  " + strings.Repeat("-", 12) + "  " + strings.Repeat("-", 10) + "  " + strings.Repeat("-", barMaxWidth) + "\n")
-
-	for _, st := range stats {
-		marker := ""
-		if st.abnormal {
-			marker = " ***"
+		partial := false
+		for _, row := range rows {
+			rel := maxBW / row.Bandwidth
+			if row.Bandwidth <= 0 || rel < 1 {
+				rel = 1
+			}
+			degText := "—"
+			if row.Degradation > 0 {
+				degText = fmt.Sprintf("%.3fx", row.Degradation)
+			}
+			marker := ""
+			if row.Abnormal {
+				marker = " ***"
+			} else if row.Flagged {
+				marker = " *"
+				partial = true
+			}
+			groupLabel := "[" + joinInts(row.Group, ", ") + "]"
+			sb.WriteString("  " + padEnd(groupLabel, 20) + "  " + padStart(strconv.Itoa(row.Count), 10) + "  " + padStart(fmt.Sprintf("%.2f", row.Bandwidth), 16) + "  " + padStart(fmt.Sprintf("%.2fx", rel), 10) + "  " + padStart(degText, 10) + "  " + bar(row.Bandwidth, maxBW) + marker + "\n")
 		}
-		deg := st.min / minOverall
-		if deg == 0 {
-			deg = 1
+		if partial {
+			sb.WriteString("\n  注：标有 * 的组只在部分 opType 上异常，按“所有 opType 都异常”规则未计入慢通信组。\n")
 		}
-		groupLabel := "[" + joinInts(st.group, ", ") + "]"
-		sb.WriteString("  " + padEnd(groupLabel, 20) + "  " + padStart(fmtNs(st.min), 12) + "  " + padStart(fmt.Sprintf("%.2fx", deg), 10) + "  " + bar(st.min, maxMin) + marker + "\n")
+		sb.WriteString("\n")
 	}
-
 	return sb.String()
 }
 
@@ -625,14 +598,6 @@ func abnormalSingleRanks(data map[string]float64) map[int]bool {
 		if r, err := strconv.Atoi(k); err == nil {
 			result[r] = true
 		}
-	}
-	return result
-}
-
-func abnormalCommGroups(data map[string]float64) map[string]bool {
-	result := make(map[string]bool)
-	for k := range data {
-		result[k] = true
 	}
 	return result
 }
