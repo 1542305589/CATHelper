@@ -15,7 +15,7 @@ import (
 // Config holds the daemon's run-time configuration (the --daemon CLI flags).
 type Config struct {
 	ProfilerDir      string            // profiler 采集落盘根目录（--profiler-dir=，必填；传给 dyno 的 --log-file）
-	KpiDir           string            // KPI 数据目录（--kpi-dir=，可选；空 = 每轮只跑 Profiler 检测）
+	KpiDir           string            // KPI 原始样本目录（--kpi-dir=，可选；仅转发给中心，不在守护进程本地检测）
 	Interval         time.Duration     // 循环周期，默认 600s
 	Port             int               // HTTP 端口，默认 8080
 	CollectWait      time.Duration     // dyno 触发成功后的等待秒数，默认 60s
@@ -47,26 +47,24 @@ func DefaultConfig() Config {
 // heavy fields) into daemon_meta.json inside the archive dir as a durable
 // record; the query API reads the in-memory store, not this file.
 type CycleResult struct {
-	ID             int                       `json:"id"`
-	StartedAt      time.Time                 `json:"started_at"`
-	FinishedAt     time.Time                 `json:"finished_at"`
-	DurationMs     int64                     `json:"duration_ms"`
-	DBs            int                       `json:"dbs"`
-	DumpDir        string                    `json:"dump_dir"`
-	JSONPath       string                    `json:"json_path,omitempty"`
-	KPI            *resource.DetectionResult `json:"-"`
-	KPIStatus      string                    `json:"kpi_status,omitempty"` // "ok" / "disabled..." / "skipped: ..." / "failed: ..."
-	Result         *utils.NodeOutput         `json:"-"`
-	Summary        map[string]int            `json:"summary"`
-	CategoryStatus map[string]string         `json:"category_status,omitempty"` // cal/comm/cpu -> ok|partial|no_data
-	Iterations     int                       `json:"iterations"`                // dyno nputrace iterations used by THIS cycle
-	Report         string                    `json:"-"`
-	RoundToken     string                    `json:"-"` // center-issued round token, echoed back with the report
-	ReportEtaMs    int64                     `json:"report_eta_ms,omitempty"`
-	ReportStatus   string                    `json:"report_status,omitempty"` // ok / failed / paused / skipped
-	ReportReason   string                    `json:"report_reason,omitempty"`
-	ReportStage    string                    `json:"report_stage,omitempty"`
-	Error          string                    `json:"error,omitempty"`
+	ID             int               `json:"id"`
+	StartedAt      time.Time         `json:"started_at"`
+	FinishedAt     time.Time         `json:"finished_at"`
+	DurationMs     int64             `json:"duration_ms"`
+	DBs            int               `json:"dbs"`
+	DumpDir        string            `json:"dump_dir"`
+	JSONPath       string            `json:"json_path,omitempty"`
+	Result         *utils.NodeOutput `json:"-"`
+	Summary        map[string]int    `json:"summary"`
+	CategoryStatus map[string]string `json:"category_status,omitempty"` // cal/comm/cpu -> ok|partial|no_data
+	Iterations     int               `json:"iterations"`                // dyno nputrace iterations used by THIS cycle
+	Report         string            `json:"-"`
+	RoundToken     string            `json:"-"` // center-issued round token, echoed back with the report
+	ReportEtaMs    int64             `json:"report_eta_ms,omitempty"`
+	ReportStatus   string            `json:"report_status,omitempty"` // ok / failed / paused / skipped
+	ReportReason   string            `json:"report_reason,omitempty"`
+	ReportStage    string            `json:"report_stage,omitempty"`
+	Error          string            `json:"error,omitempty"`
 
 	DumpProfilerData        bool   `json:"dump_profiler_data"`
 	ProfilerDataStatus      string `json:"profiler_data_status"`
@@ -157,7 +155,6 @@ type cycleSummary struct {
 	Summary        map[string]int    `json:"summary"`
 	CategoryStatus map[string]string `json:"category_status,omitempty"`
 	Iterations     int               `json:"iterations"`
-	KPIStatus      string            `json:"kpi_status,omitempty"`
 	Error          string            `json:"error,omitempty"`
 	Running        bool              `json:"running,omitempty"` // in-flight cycle, prepended to history
 }

@@ -652,7 +652,6 @@ func toCycleSummary(c *CycleResult) *cycleSummary {
 		Summary:        c.Summary,
 		CategoryStatus: c.CategoryStatus,
 		Iterations:     c.Iterations,
-		KPIStatus:      c.KPIStatus,
 		Error:          c.Error,
 	}
 }

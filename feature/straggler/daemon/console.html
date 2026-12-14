@@ -89,7 +89,7 @@
           <dt>失败周期</dt><dd id="vFailed">—</dd>
           <dt>下次运行</dt><dd id="vNext">—</dd>
           <dt>Profiler 目录</dt><dd id="vProfilerDir">—</dd>
-          <dt>KPI 目录</dt><dd id="vKpiDir">—</dd>
+          <dt>KPI 转发目录</dt><dd id="vKpiDir">—</dd>
           <dt>Profiler 数据</dt><dd id="vDumpProfiler">—</dd>
           <dt>最近复制</dt><dd id="vDumpResult">—</dd>
         </dl>
@@ -153,7 +153,7 @@
       <h2>周期历史 <span id="histCount" style="color:var(--muted);font-weight:400;"></span></h2>
       <div style="overflow:auto; max-height:36vh;">
         <table>
-          <thead><tr><th>#</th><th>开始时间</th><th>耗时</th><th>DB</th><th>状态</th><th>异常摘要</th><th>KPI</th><th>迭代数</th></tr></thead>
+          <thead><tr><th>#</th><th>开始时间</th><th>耗时</th><th>DB</th><th>状态</th><th>异常摘要</th><th>迭代数</th></tr></thead>
           <tbody id="histBody"></tbody>
         </table>
       </div>
@@ -317,7 +317,6 @@ function renderHistory(cycles) {
       c.dbs != null ? c.dbs : '—',
       c.running ? '<span class="ptag on">运行中</span>' : (c.error ? '<span class="err">失败</span>' : '完成'),
       c.running ? '—' : renderSummary(null, c.summary, c.category_status),
-      c.kpi_status || '—',
       c.iterations ? c.iterations : '—',
     ];
     cells.forEach((h, i) => {

@@ -85,7 +85,7 @@ python3 -c "import msmonitor; print('mindstudio_monitor OK')"
 
 ### 2.1 在容器/hostOS 内拉起慢节点的守护进程
 
-在训练容器内或 hostOS 上常驻拉起守护进程，周期性自动完成 Profiler 采集→检测（配 `--kpi-dir` 时同时做 KPI 检测），结果经 HTTP 查询（见[四、HTTP 接口（守护进程）](#四http-接口守护进程)）。前置：已跑 `bash build.sh`（见 1.2）；训练进程以 `MSMONITOR_USE_DAEMON=1` 启动（见 2.2）；准备 `--profiler-dir`（采集落盘根，可空目录）：
+在训练容器内或 hostOS 上常驻拉起守护进程，周期性自动完成 Profiler 采集→检测；配 `--kpi-dir` 时只把原始 KPI 样本转发给中心，由中心独立做 KPI 检测。结果经 HTTP 查询（见[四、HTTP 接口（守护进程）](#四http-接口守护进程)）。前置：已跑 `bash build.sh`（见 1.2）；训练进程以 `MSMONITOR_USE_DAEMON=1` 启动（见 2.2）；准备 `--profiler-dir`（采集落盘根，可空目录）：
 
 ```bash
 cd feature/straggler
@@ -105,7 +105,7 @@ cd feature/straggler
 | 参数 | 必需 | 默认 | 说明 |
 |------|------|------|------|
 | `--profiler-dir` | 是 | — | dyno 采集落盘根目录（传给 dyno 的 `--log-file`） |
-| `--kpi-dir` | 否 | — | KPI 数据目录（CATMonitor JSONL）；缺省则每轮只跑 Profiler |
+| `--kpi-dir` | 否 | — | KPI 原始样本目录（CATMonitor JSONL）；守护进程只转发给中心，本地不做 KPI 检测 |
 | `--interval` | 否 | 600 | 检测周期（秒，≥60） |
 | `--collect-wait` | 否 | 60 | dyno 触发成功后的等待秒数 |
 | `--profiler-iterations` | 否 | 3 | dyno nputrace 每轮采集迭代数（>=1 任意，无上限） |
@@ -163,7 +163,8 @@ curl -s -X POST localhost:8080/daemon/trigger -H 'Content-Type: application/json
 ```
 dyno 触发采集 → 校验生效(commandStatus=effective + 命中 vllm) → 等待 collect-wait →
 python analyse 转 .db（覆盖根下所有 rank）→ dataparse 解析 →
-Profiler 检测(整个根目录) → KPI 检测(读 --kpi-dir) → 合并 JSON + meta 落盘 daemon_results/<start>/ →
+Profiler 检测(整个根目录) → 合并 JSON + meta 落盘 daemon_results/<start>/ →
+（--kpi-dir 的后台 KPI tailer 持续把原始样本转发给中心做 KPI 检测）→
 周期结束删除整个 profiler-dir
 ```
 
@@ -594,7 +595,7 @@ daemon_results/<start>/
 |------|------|------|------|------|
 | `--daemon` | bool | 否 | 假 | 进入常驻守护进程模式 |
 | `--profiler-dir` | string | 是* | — | dyno 采集落盘根目录（传给 dyno 的 `--log-file`） |
-| `--kpi-dir` | string | 否 | — | KPI 数据目录（CATMonitor JSONL）；缺省则每轮只跑 Profiler |
+| `--kpi-dir` | string | 否 | — | KPI 原始样本目录（CATMonitor JSONL）；只转发给中心，本地不做 KPI 检测 |
 | `--daemon-port` | int | 否 | 8080 | HTTP 端口 |
 | `--interval` | int | 否 | 600 | 检测周期（秒，≥60） |
 | `--collect-wait` | int | 否 | 60 | dyno 触发成功后的等待秒数 |

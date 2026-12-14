@@ -9,7 +9,7 @@
 //
 // Two modes:
 //   - one-shot:  go run . path=/data/dir [--cal-threshold=1.3] [--cpu-threshold=2.5] [--kpi-path=/dir/of/kpi_csvs]
-//   - daemon:    go run . --daemon --profiler-dir=/dir --kpi-dir=/dir [...]
+//   - daemon:    go run . --daemon --profiler-dir=/dir [--kpi-dir=/dir] [...] (KPI is shipped to center)
 //     The daemon periodically triggers profiler collection (dynolog/dyno),
 //     converts and analyses the data, and exposes results + control over HTTP.
 //
@@ -201,7 +201,7 @@ func main() {
 		}
 		if profilerDir == "" {
 			fmt.Fprintf(os.Stderr, "Usage: slowNodeDetection --daemon --profiler-dir=/dir [--kpi-dir=/dir] [--daemon-port=8080] [--interval=600] [--collect-wait=60] [--profiler-iterations=3] [--dump-profiler-data]\n")
-			fmt.Fprintf(os.Stderr, "ERROR: --daemon requires --profiler-dir (--kpi-dir is optional; omit to run profiler-only cycles)\n")
+			fmt.Fprintf(os.Stderr, "ERROR: --daemon requires --profiler-dir (--kpi-dir is optional; it only ships raw KPI samples to the center)\n")
 			os.Exit(1)
 		}
 
@@ -235,9 +235,9 @@ func main() {
 		d := daemon.New(cfg, detectFromParsedData)
 
 		if kpiDir != "" {
-			fmt.Fprintf(os.Stderr, "[SLOWNODE ALGO] === Daemon Mode (profiler=%s kpi=%s) ===\n", profilerDir, kpiDir)
+			fmt.Fprintf(os.Stderr, "[SLOWNODE ALGO] === Daemon Mode (profiler=%s, kpi shipping=%s) ===\n", profilerDir, kpiDir)
 		} else {
-			fmt.Fprintf(os.Stderr, "[SLOWNODE ALGO] === Daemon Mode (profiler=%s, KPI detection disabled) ===\n", profilerDir)
+			fmt.Fprintf(os.Stderr, "[SLOWNODE ALGO] === Daemon Mode (profiler=%s, KPI shipping disabled) ===\n", profilerDir)
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

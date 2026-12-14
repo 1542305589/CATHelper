@@ -129,13 +129,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.ensureDynolog()
 	go d.kpiShipLoop(ctx)
 	if d.cfg.KpiDir == "" {
-		d.logf("KPI detection disabled (no --kpi-dir): cycles run profiler-only")
+		d.logf("KPI shipping disabled (no --kpi-dir); cycles run profiler-only")
 	} else {
 		// Pre-flight: surface the KPI data source at startup so a wrong
 		// --kpi-dir (or a CATMonitor straggler_output plugin that is off) is
-		// visible immediately instead of silently skipping every cycle.
+		// visible immediately instead of silently sending no samples.
 		n := countKPIFiles(d.cfg.KpiDir)
-		d.logf("KPI detection enabled: --kpi-dir=%s (%d straggler_kpi_*.jsonl file(s))", d.cfg.KpiDir, n)
+		d.logf("KPI shipping enabled: --kpi-dir=%s (%d straggler_kpi_*.jsonl file(s))", d.cfg.KpiDir, n)
 		if n == 0 {
 			d.logf("WARNING: no straggler_kpi_*.jsonl found in %s — check that --kpi-dir points at CATMonitor's straggler_output.data_dir (default /var/lib/catmonitor/straggler) and that the straggler_output plugin is enabled", d.cfg.KpiDir)
 		}
@@ -369,33 +369,15 @@ func (d *Daemon) runCycle(id, iterations int, roundToken string) {
 	d.progress.step("上报 op_metric 到中心")
 	d.reportCycle(cr, "ok", "", "", root)
 
-	// 6. Stage B2: KPI and Profiler detection are independent post-processing;
-	//    run them in parallel after the report. config.Apply happens once before
-	//    the goroutines; neither goroutine mutates package-level config.
+	// 6. Stage B2: Profiler detection after the report. KPI detection is owned
+	//    by the center; the daemon only ships raw KPI samples (kpi_ship.go).
 	d.mu.Lock()
 	th := d.thresholds
 	d.mu.Unlock()
 	config.Apply(th)
 
-	var kpiRes *resource.DetectionResult
-	var kpiStatus string
-	var profRes *DetectResult
-	var profErr error
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		d.progress.step("KPI 检测")
-		kpiRes, kpiStatus = d.detectKPI()
-		d.progress.step("KPI 检测完成 (%s)", kpiStatus)
-	}()
-	go func() {
-		defer wg.Done()
-		d.progress.step("Profiler 检测 (阈值 cal=%.2f cpu=%.2f)", th.Cal, th.CPU)
-		profRes, profErr = d.detect(root, d.cfg.DebugOutput)
-	}()
-	wg.Wait()
-	cr.KPI, cr.KPIStatus = kpiRes, kpiStatus
+	d.progress.step("Profiler 检测 (阈值 cal=%.2f cpu=%.2f)", th.Cal, th.CPU)
+	profRes, profErr := d.detect(root, d.cfg.DebugOutput)
 
 	if profErr != nil {
 		// The center already received the op_metric; this only marks the local
@@ -406,20 +388,12 @@ func (d *Daemon) runCycle(id, iterations int, roundToken string) {
 	cr.Result = profRes.NodeOutput
 	cr.Summary = profRes.Summary
 	cr.CategoryStatus = profRes.CategoryStatus
-	if profRes.AllNoData() && cr.KPI == nil {
+	if profRes.AllNoData() {
 		cr.Error = "no valid profiler data (no_data)"
 		return
 	}
 	d.progress.step("Profiler 检测完成: cal=%d comm=%d cpu=%d",
 		profRes.Summary["cal"], profRes.Summary["comm"], profRes.Summary["cpu"])
-	// Merge the KPI anomaly counts (per metric) into the cycle summary so
-	// history shows both dimensions; the kpi segment is absent when KPI
-	// detection produced no result. Summary is a flat map: the profiler
-	// categories (cal/comm/cpu) and each anomalous KPI metric's
-	// count coexist as top-level keys.
-	if cr.KPI != nil {
-		mergeSummary(cr.Summary, kpiMetricCounts(cr.KPI, d.cfg.DebugOutput))
-	}
 	cr.Report = profRes.Report
 
 	// 7. Write the combined result JSON + cycle meta into the per-cycle archive
@@ -433,7 +407,7 @@ func (d *Daemon) runCycle(id, iterations int, roundToken string) {
 		return
 	}
 	jsonPath := filepath.Join(archive, "straggler_output.json")
-	if err := WriteCombinedJSON(cr.ID, cr.StartedAt.Format(time.RFC3339), cr.KPI, cr.Result, jsonPath); err != nil {
+	if err := WriteCombinedJSON(cr.ID, cr.StartedAt.Format(time.RFC3339), nil, cr.Result, jsonPath); err != nil {
 		cr.Error = fmt.Sprintf("write result JSON: %v", err)
 		return
 	}
@@ -457,59 +431,6 @@ func (d *Daemon) runCycle(id, iterations int, roundToken string) {
 	}
 
 	// op_metric/ was archived before the report (stage B1); no second copy.
-}
-
-// detectKPI reads the latest KPI data from --kpi-dir and runs the same
-// resource detection as one-shot mode. It returns the result plus a status
-// string surfaced in the cycle's history, so a disabled/skipped/failed KPI
-// pass is visible instead of silently absent. The cycle itself continues
-// (profiler still runs) when the directory is empty or detection fails.
-func (d *Daemon) detectKPI() (*resource.DetectionResult, string) {
-	if d.cfg.KpiDir == "" {
-		return nil, "disabled (no --kpi-dir)"
-	}
-	ts, err := resource.ReadKPIFilesTail(d.cfg.KpiDir, resource.DefaultKPITailBytes)
-	if err != nil {
-		d.logf("KPI read skipped: %v", err)
-		return nil, fmt.Sprintf("skipped: %v", err)
-	}
-	kpiCfg := resource.DefaultDetectionConfig()
-	kpiCfg.EnableDebug = d.cfg.DebugOutput
-	res, err := resource.RunDetectionFromData(ts, d.cfg.KpiDir, kpiCfg)
-	if err != nil {
-		d.logf("KPI detection failed: %v", err)
-		return nil, fmt.Sprintf("failed: %v", err)
-	}
-	return res, "ok"
-}
-
-// mergeSummary copies src's key→count pairs into dst (dst wins on conflict).
-func mergeSummary(dst, src map[string]int) {
-	for k, v := range src {
-		dst[k] = v
-	}
-}
-
-// kpiMetricCounts builds the kpi sub-summary: per KPI metric, the number of
-// anomalous cards (unit: 卡). Without --debug-output the result lists only
-// anomalous cards; with debug every card is listed with an Abnormal flag, so
-// only flagged cards are counted.
-func kpiMetricCounts(kpi *resource.DetectionResult, debug bool) map[string]int {
-	out := make(map[string]int)
-	for _, ma := range kpi.Metrics {
-		if !debug {
-			out[string(ma.Metric)] = len(ma.Cards)
-			continue
-		}
-		n := 0
-		for _, c := range ma.Cards {
-			if c.Abnormal {
-				n++
-			}
-		}
-		out[string(ma.Metric)] = n
-	}
-	return out
 }
 
 // countKPIFiles returns how many straggler_kpi_*.jsonl files ReadKPIFiles would
