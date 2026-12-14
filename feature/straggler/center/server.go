@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -45,6 +46,11 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("GET /center/business/{name}/report", c.handleBusinessReport)
 	mux.HandleFunc("GET /center/business/{name}/result", c.handleBusinessResult)
 	mux.HandleFunc("GET /center/business/{name}/op_metric", c.handleBusinessOpMetric)
+	// Explicit latest aliases mirror the daemon's /straggler/*/latest routes.
+	mux.HandleFunc("GET /center/business/{name}/results/latest", c.handleBusinessResult)
+	mux.HandleFunc("GET /center/business/{name}/report/latest", c.handleBusinessReport)
+	mux.HandleFunc("GET /center/business/{name}/op_metric/latest", c.handleBusinessOpMetric)
+	mux.HandleFunc("GET /center/business/{name}/latest", c.handleBusinessLatest)
 	mux.HandleFunc("POST /center/business/{name}/trigger", c.handleBusinessTrigger)
 	mux.HandleFunc("POST /center/business/{name}/pause", c.handleBusinessPause)
 	mux.HandleFunc("POST /center/business/{name}/start", c.handleBusinessStart)
@@ -509,6 +515,26 @@ func (c *Center) handleBusinessProgress(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	writeJSON(w, progressSnapshot{})
+}
+
+// handleBusinessLatest returns the latest cycle metadata plus explicit URLs
+// for the result/report/op_metric latest aliases.
+func (c *Center) handleBusinessLatest(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	infos := c.cycleInfos(name)
+	if len(infos) == 0 {
+		http.Error(w, "no result yet", http.StatusNotFound)
+		return
+	}
+	base := "/center/business/" + url.PathEscape(name)
+	writeJSON(w, map[string]any{
+		"ts":            infos[0].Ts,
+		"cycle":         infos[0],
+		"result_url":    base + "/results/latest",
+		"report_url":    base + "/report/latest",
+		"op_metric_url": base + "/op_metric/latest",
+		"history_url":   base + "/history",
+	})
 }
 
 // handleBusinessReport serves the business's merged detection report (text/plain)

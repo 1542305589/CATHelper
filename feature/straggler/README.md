@@ -485,9 +485,13 @@ curl -s -X POST localhost:8080/daemon/stop
 | `GET /center/business/{name}/kpi/filter` | 查看节点 device 过滤（allowlist） |
 | `POST /center/business/{name}/kpi/filter` | 设置节点 device 过滤 `{"node","devices":[...],"filter_all":bool}`；空数组且 `filter_all=false`=不过滤，`filter_all=true`=全部 device 被过滤 |
 | `GET /center/business/{name}/history` | 业务检测历史 |
-| `GET /center/business/{name}/report` | 业务最新合并检测报告（text/plain） |
-| `GET /center/business/{name}/result` | 业务最新合并结果 JSON |
-| `GET /center/business/{name}/op_metric` | 业务最新合并 op_metric JSON |
+| `GET /center/business/{name}/latest` | 最新轮次元数据 + result/report/op_metric 的 latest URL |
+| `GET /center/business/{name}/report` | 业务最新合并检测报告（text/plain；省略 `?ts=` 即最新） |
+| `GET /center/business/{name}/report/latest` | 同 `/report`，显式 latest 别名 |
+| `GET /center/business/{name}/result` | 业务最新合并结果 JSON（省略 `?ts=` 即最新） |
+| `GET /center/business/{name}/results/latest` | 同 `/result`，显式 latest 别名 |
+| `GET /center/business/{name}/op_metric` | 业务最新合并 op_metric JSON（省略 `?ts=` 即最新） |
+| `GET /center/business/{name}/op_metric/latest` | 同 `/op_metric`，显式 latest 别名 |
 
 KPI 历史与节点/device allowlist 存在 `center_data/kpi.db`（SQLite）：原始样本落库，过滤在内部 SQL 查询时应用，所以修改 allowlist 不会破坏历史数据。KPI 数据查询只提供内部 SQL（store 的 Latest/History），不对外暴露 HTTP 查询 API；控制台只保留 devices/filter 配置接口。主控制台添加业务后会自动打开「KPI device 过滤」，已有业务可在详情里打开；有最新 KPI 数据时列出节点/device 复选框，默认全部勾选；全部不勾选=该节点全部 device 被过滤；全部勾选=不过滤；也支持手动输入节点/device。center 会把上报的 hostname 标注为 `hostname(daemon ip:port)`，所以两个守护进程即使 hostname 相同也会成为不同节点。
 
