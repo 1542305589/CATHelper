@@ -271,6 +271,7 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ns
 						Business: business, Node: node, Device: a.Device, Ts: now,
 						Metric: spec.name, Kind: "space", Value: a.Value,
 						Median: a.Center, Center: a.Center, Ratio: a.Ratio,
+						BaselineCount: a.BaselineCount,
 					})
 				}
 			}

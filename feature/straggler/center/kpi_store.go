@@ -128,6 +128,7 @@ func newKPIStore(path string, logf func(format string, args ...any)) (*kpiStore,
 			z REAL NOT NULL,
 			center REAL NOT NULL DEFAULT 0,
 			ratio REAL NOT NULL DEFAULT 0,
+			baseline_count INTEGER NOT NULL DEFAULT 0,
 			reference_admitted INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			PRIMARY KEY (business, node, device, ts, metric, kind)
@@ -683,6 +684,7 @@ func ensureKPIAnomalyColumns(db *sql.DB) error {
 		{"reference_admitted", "reference_admitted INTEGER NOT NULL DEFAULT 0"},
 		{"center", "center REAL NOT NULL DEFAULT 0"},
 		{"ratio", "ratio REAL NOT NULL DEFAULT 0"},
+		{"baseline_count", "baseline_count INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, col := range cols {
 		if existing[col.name] {
@@ -784,6 +786,7 @@ type kpiAnomaly struct {
 	Z                 float64 `json:"z"`
 	Center            float64 `json:"center"`
 	Ratio             float64 `json:"ratio"`
+	BaselineCount     int     `json:"baseline_count"`
 	ReferenceAdmitted bool    `json:"-"`
 }
 
@@ -1029,8 +1032,8 @@ func (s *kpiStore) insertAnomaliesOnce(items []kpiAnomaly) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO kpi_anomaly
-		(business, node, device, ts, metric, kind, value, median, mad, z, center, ratio, reference_admitted, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(business, node, device, ts, metric, kind, value, median, mad, z, center, ratio, baseline_count, reference_admitted, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -1039,7 +1042,7 @@ func (s *kpiStore) insertAnomaliesOnce(items []kpiAnomaly) error {
 	for _, item := range items {
 		if _, err := stmt.Exec(item.Business, item.Node, item.Device, item.Ts, item.Metric,
 			item.Kind, item.Value, item.Median, item.Mad, item.Z, item.Center, item.Ratio,
-			boolInt(item.ReferenceAdmitted), now); err != nil {
+			item.BaselineCount, boolInt(item.ReferenceAdmitted), now); err != nil {
 			return err
 		}
 	}
@@ -1149,7 +1152,7 @@ func (s *kpiStore) AnomaliesAt(business string, ts int64) ([]kpiAnomaly, error) 
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("kpi store disabled")
 	}
-	rows, err := s.db.Query(`SELECT business, node, device, ts, metric, kind, value, median, mad, z, center, ratio
+	rows, err := s.db.Query(`SELECT business, node, device, ts, metric, kind, value, median, mad, z, center, ratio, baseline_count
 		FROM kpi_anomaly WHERE business = ? AND ts = ? ORDER BY node, device, metric, kind`, business, ts)
 	if err != nil {
 		return nil, err
@@ -1159,7 +1162,7 @@ func (s *kpiStore) AnomaliesAt(business string, ts int64) ([]kpiAnomaly, error) 
 	for rows.Next() {
 		var a kpiAnomaly
 		if err := rows.Scan(&a.Business, &a.Node, &a.Device, &a.Ts, &a.Metric, &a.Kind,
-			&a.Value, &a.Median, &a.Mad, &a.Z, &a.Center, &a.Ratio); err != nil {
+			&a.Value, &a.Median, &a.Mad, &a.Z, &a.Center, &a.Ratio, &a.BaselineCount); err != nil {
 			return nil, err
 		}
 		out = append(out, a)
@@ -1251,7 +1254,7 @@ func (s *kpiStore) RecentAnomalies(business string, limit int) ([]kpiAnomaly, er
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.Query(`SELECT business, node, device, ts, metric, kind, value, median, mad, z, center, ratio
+	rows, err := s.db.Query(`SELECT business, node, device, ts, metric, kind, value, median, mad, z, center, ratio, baseline_count
 		FROM kpi_anomaly WHERE business = ? ORDER BY ts DESC, device, metric LIMIT ?`, business, limit)
 	if err != nil {
 		return nil, err
@@ -1261,7 +1264,7 @@ func (s *kpiStore) RecentAnomalies(business string, limit int) ([]kpiAnomaly, er
 	for rows.Next() {
 		var a kpiAnomaly
 		if err := rows.Scan(&a.Business, &a.Node, &a.Device, &a.Ts, &a.Metric, &a.Kind,
-			&a.Value, &a.Median, &a.Mad, &a.Z, &a.Center, &a.Ratio); err != nil {
+			&a.Value, &a.Median, &a.Mad, &a.Z, &a.Center, &a.Ratio, &a.BaselineCount); err != nil {
 			return nil, err
 		}
 		out = append(out, a)

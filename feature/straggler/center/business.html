@@ -276,7 +276,8 @@
       <div id="kpiDetailWrap" style="display:none;">
         <div style="overflow:auto; max-height:36vh;">
           <table>
-            <thead><tr><th>时间</th><th>node</th><th>device</th><th>metric</th><th>维度</th><th>value</th><th>center</th><th>ratio</th><th>median</th><th>MAD</th><th>z</th></tr></thead>
+            <!-- KPI detail table mirrors the actual space-only major-band detector: nearest baseline = closest baseline cluster center, ratio = value/nearest baseline, band = 0.7*nearest baseline ~ 1.3*nearest baseline, baseline_count = number of major baselines. Legacy median/MAD/z columns are not produced by the detector and are intentionally omitted. -->
+            <thead><tr><th>时间</th><th>node</th><th>device</th><th>metric</th><th>维度</th><th>value</th><th>最近基线</th><th>比值</th><th>基线数</th><th>判定区间</th></tr></thead>
             <tbody id="kpiDetailBody"></tbody>
           </table>
         </div>
@@ -717,6 +718,19 @@ function kpiNum(v, digits) {
   return (v == null || isNaN(v)) ? '—' : Number(v).toFixed(digits);
 }
 
+// The detector only uses the space-dimension major-band rule: a device is
+// anomalous when value/center falls outside [0.7, 1.3]. Show that accepted
+// band instead of the legacy median/MAD/z columns.
+function kpiBand(center) {
+  if (center == null || isNaN(center)) return '—';
+  return kpiNum(center * 0.7, 2) + ' ~ ' + kpiNum(center * 1.3, 2);
+}
+
+function kpiCount(v) {
+  if (v == null || isNaN(v) || Number(v) <= 0) return '—';
+  return String(v);
+}
+
 function renderKPIDetail(d, ts) {
   const anomalies = d.anomalies || [];
   const tb = $('kpiDetailBody');
@@ -728,13 +742,12 @@ function renderKPIDetail(d, ts) {
       a.node,
       String(a.device),
       a.metric,
-      a.kind,
+      a.kind === 'space' ? '空间' : a.kind,
       kpiNum(a.value, 2),
       kpiNum(a.center, 2),
       kpiNum(a.ratio, 3),
-      kpiNum(a.median, 2),
-      kpiNum(a.mad, 3),
-      kpiNum(a.z, 2),
+      kpiCount(a.baseline_count),
+      a.kind === 'space' ? kpiBand(a.center) : '—',
     ];
     cells.forEach(v => {
       const td = document.createElement('td');

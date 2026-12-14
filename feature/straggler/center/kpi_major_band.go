@@ -8,10 +8,11 @@ import (
 
 // kpiBandAnomaly is one device value outside every major-baseline band.
 type kpiBandAnomaly struct {
-	Device int
-	Value  float64
-	Center float64 // nearest baseline cluster center (by ratio distance)
-	Ratio  float64 // Value / Center
+	Device        int
+	Value         float64
+	Center        float64 // nearest baseline cluster center (by ratio distance)
+	Ratio         float64 // Value / Center
+	BaselineCount int     // number of major baselines
 }
 
 // DetectMajorBand maps device values onto the shared clustering.DetectMajorBand
@@ -37,10 +38,11 @@ func DetectMajorBand(values map[int]float64) ([]float64, []kpiBandAnomaly) {
 	anomalies := make([]kpiBandAnomaly, 0, len(results))
 	for _, r := range results {
 		anomalies = append(anomalies, kpiBandAnomaly{
-			Device: devices[r.Index],
-			Value:  r.Value,
-			Center: r.Center,
-			Ratio:  r.Ratio,
+			Device:        devices[r.Index],
+			Value:         r.Value,
+			Center:        r.Center,
+			Ratio:         r.Ratio,
+			BaselineCount: len(baselines),
 		})
 	}
 	return baselines, anomalies
