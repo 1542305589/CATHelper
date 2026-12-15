@@ -22,14 +22,29 @@ type MajorBandResult struct {
 //     difference of inertia), kmeans++ init (seed 42) and Lloyd (<=300 rounds).
 //  3. Every cluster with the maximum membership is a baseline; tied maxima all
 //     count.
-//  4. A value is normal when it falls inside [0.7, 1.3] x any baseline center
+//  4. A value is normal when it falls inside [low, high] x any baseline center
 //     (closed interval). Otherwise it is anomalous, with Ratio = Value / nearest
 //     baseline center (nearest measured by |Value/Center - 1|) and Center =
 //     Value / Ratio.
 //
 // It runs one clustering level only (no recursion). It is additive: the shared
 // recursive Detect/Diagnose path used by the profiler is unchanged.
+//
+// DetectMajorBand is the default [0.7, 1.3] wrapper; callers that expose a
+// configurable band use DetectMajorBandWithBand.
 func DetectMajorBand(values []float64) ([]float64, []MajorBandResult) {
+	return DetectMajorBandWithBand(values, 0.7, 1.3)
+}
+
+// DetectMajorBandWithBand is DetectMajorBand with configurable normal-band
+// bounds. Invalid bounds fall back to the default [0.7, 1.3].
+func DetectMajorBandWithBand(values []float64, low, high float64) ([]float64, []MajorBandResult) {
+	if low <= 0 || low >= 1 {
+		low = 0.7
+	}
+	if high <= 1 || high <= low {
+		high = 1.3
+	}
 	if len(values) < 3 {
 		return nil, nil
 	}
@@ -67,7 +82,7 @@ func DetectMajorBand(values []float64) ([]float64, []MajorBandResult) {
 			if center <= 0 {
 				continue
 			}
-			if value >= center*0.7 && value <= center*1.3 {
+			if value >= center*low && value <= center*high {
 				inside = true
 				break
 			}

@@ -13,6 +13,17 @@ func bandValues(vals ...float64) map[int]float64 {
 	return out
 }
 
+func TestDetectMajorBandWithCustomBand(t *testing.T) {
+	values := bandValues(100, 100, 100, 100, 100, 120)
+	if _, anomalies := DetectMajorBandWithBand(values, 0.7, 1.3); len(anomalies) != 0 {
+		t.Fatalf("120 should be normal with default 0.7~1.3: %+v", anomalies)
+	}
+	_, anomalies := DetectMajorBandWithBand(values, 0.7, 1.1)
+	if len(anomalies) != 1 || anomalies[0].Ratio < 1.19 {
+		t.Fatalf("120 should be anomalous with upper=1.1: %+v", anomalies)
+	}
+}
+
 func TestDetectMajorBandNormal(t *testing.T) {
 	baselines, anomalies := DetectMajorBand(bandValues(
 		98, 99, 100, 100, 100, 100, 101, 101,

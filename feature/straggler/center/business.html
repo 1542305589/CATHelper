@@ -182,24 +182,20 @@
     </div>
 
     <div class="card">
-      <h2>KPI 空间检测参数</h2>
+      <h2>KPI 检测参数</h2>
       <div class="body">
-        <dl class="kv">
-          <dt>检测维度</dt><dd>仅空间（时间维度已关闭）</dd>
-          <dt>检测指标</dt><dd>power / aicore_util / aicore_freq</dd>
-          <dt>算法</dt><dd>多基线 1D KMeans（major-band）</dd>
-          <dt>正常区间</dt><dd>最近 baseline × 0.7 ~ × 1.3（闭区间）</dd>
-          <dt>最少设备数</dt><dd>3 张</dd>
-        </dl>
-        <div class="th-grid" style="margin-top:12px;">
-          <label for="nsRefAdmit">异常参考接纳率</label>
-          <input id="nsRefAdmit" type="number" step="0.05" min="0.01" max="1">
-          <span class="unit">默认 0.1</span>
+        <div class="th-grid">
+          <label for="kpiBandLow">正常区间下限</label>
+          <input id="kpiBandLow" type="number" step="0.01" min="0.01" max="0.99">
+          <span class="unit">默认 0.7</span>
+          <label for="kpiBandHigh">正常区间上限</label>
+          <input id="kpiBandHigh" type="number" step="0.01" min="1.01" max="10">
+          <span class="unit">默认 1.3</span>
         </div>
-        <div class="controls" style="margin-top:8px;">
-          <button id="btnKPIReference">保存参考接纳率</button>
+        <div class="controls" style="margin-top:12px;">
+          <button class="primary" id="btnKPIBand">保存检测参数</button>
         </div>
-        <div class="muted" style="margin-top:8px;font-size:11px;">参考接纳率只影响异常点是否进入参考样本；空间检测本身不使用 n-sigma / median / MAD / z 分数。</div>
+        <div class="muted" style="margin-top:8px;font-size:11px;">空间多基线 KMeans：值落在任一 baseline × [下限, 上限] 内为正常。</div>
       </div>
     </div>
 
@@ -378,7 +374,7 @@ function renderStatus(b) {
   latestThresholds = th;
   latestDefaults = b.default_thresholds || {};
   fillThresholdInputs(th);
-  fillKPIReferenceInputs(b.kpi_reference_admit_ratio);
+  fillKPIBandInputs(b.kpi_band_low, b.kpi_band_high);
   $('vTotal').textContent = b.cycles_total != null ? b.cycles_total : '—';
   $('vFailed').textContent = b.cycles_failed != null ? b.cycles_failed : '—';
   $('vNext').textContent = timeFmt(b.next_trigger);
@@ -1074,18 +1070,23 @@ $('btnKPIInterval').onclick = async () => {
     setTimeout(refresh, 400);
   } catch(e) { toast('操作失败：' + e.message, false); }
 };
-$('btnKPIReference').onclick = async () => {
-  const v = parseFloat($('nsRefAdmit').value);
-  if (!(v > 0) || v > 1) { toast('参考接纳率需在 (0, 1] 之间', false); return; }
+$('btnKPIBand').onclick = async () => {
+  const low = parseFloat($('kpiBandLow').value);
+  const high = parseFloat($('kpiBandHigh').value);
+  if (!(low > 0 && low < 1 && high > 1 && high <= 10 && low < high)) {
+    toast('检测区间需满足 0 < 下限 < 1 < 上限 <= 10', false);
+    return;
+  }
   try {
-    await post('/center/business/' + encodeURIComponent(BIZ) + '/kpi_reference', { admit_ratio: v });
-    toast('异常参考接纳率已更新', true);
+    await post('/center/business/' + encodeURIComponent(BIZ) + '/kpi_band', { low, high });
+    toast('KPI 检测参数已更新', true);
     setTimeout(refresh, 400);
   } catch(e) { toast('操作失败：' + e.message, false); }
 };
-function fillKPIReferenceInputs(v, force) {
+function fillKPIBandInputs(low, high, force) {
   const set = (id, val) => { if (val != null && (force || !$(id).value)) $(id).value = val; };
-  set('nsRefAdmit', v != null ? v : 0.1);
+  set('kpiBandLow', low != null ? low : 0.7);
+  set('kpiBandHigh', high != null ? high : 1.3);
 }
 
 function fillThresholdInputs(th, force) {

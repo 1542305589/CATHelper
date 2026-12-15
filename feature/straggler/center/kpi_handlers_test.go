@@ -258,6 +258,22 @@ func TestBusinessKPIIntervalAPI(t *testing.T) {
 	}
 }
 
+func TestBusinessKPIBandAPI(t *testing.T) {
+	c := newKPITestCenter(t)
+	rr := serveCenter(c, http.MethodPost, "/center/business/biz/kpi_band", `{"low":0.8,"high":1.2}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("kpi_band status = %d, body=%s", rr.Code, rr.Body.String())
+	}
+	b := c.biz["biz"]
+	if b.KPIBandLow != 0.8 || b.KPIBandHigh != 1.2 {
+		t.Fatalf("band = %v/%v, want 0.8/1.2", b.KPIBandLow, b.KPIBandHigh)
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_band", `{"low":1.2,"high":1.1}`, nil)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid band status = %d, want 400", rr.Code)
+	}
+}
+
 func TestBusinessKPINSigmaAPI(t *testing.T) {
 	c := newKPITestCenter(t)
 	body := `{"power_time":5,"power_space":6,"util_time":4.5,"util_space":4.5,"freq_time":3.5,"freq_space":3.5}`

@@ -79,6 +79,8 @@ type kpiCycleResult struct {
 type kpiDueBusiness struct {
 	name          string
 	interval      time.Duration
+	bandLow       float64
+	bandHigh      float64
 	ns            KPINSigma
 	refAdmitRatio float64
 }
@@ -122,7 +124,7 @@ func (c *Center) kpiDetectLoop(ctx context.Context) {
 			for _, due := range c.dueKPIBusinesses(now) {
 				go func(due kpiDueBusiness) {
 					defer c.finishKPIDetection(due.name, due.interval)
-					res, err := c.kpiDet.runForBusiness(due.name, due.interval, due.ns, due.refAdmitRatio)
+					res, err := c.kpiDet.runForBusiness(due.name, due.interval, due.bandLow, due.bandHigh, due.ns, due.refAdmitRatio)
 					if err != nil {
 						c.logf("KPI detection: business=%s: %v", due.name, err)
 						return
@@ -152,7 +154,8 @@ func (c *Center) dueKPIBusinesses(now time.Time) []kpiDueBusiness {
 			continue
 		}
 		b.kpiDetecting = true
-		out = append(out, kpiDueBusiness{name: name, interval: interval, ns: b.KPINSigma.Normalized(), refAdmitRatio: b.NormalizedKPIReferenceAdmitRatio()})
+		low, high := b.NormalizedKPIBand()
+		out = append(out, kpiDueBusiness{name: name, interval: interval, bandLow: low, bandHigh: high, ns: b.KPINSigma.Normalized(), refAdmitRatio: b.NormalizedKPIReferenceAdmitRatio()})
 	}
 	if changed {
 		c.save()
@@ -180,7 +183,7 @@ func kpiBusinessInterval(b *Business, def time.Duration) time.Duration {
 	return defaultKPIDetectInterval
 }
 
-func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ns KPINSigma, refAdmitRatio float64) (kpiCycleResult, error) {
+func (d *kpiDetector) runForBusiness(business string, interval time.Duration, bandLow, bandHigh float64, ns KPINSigma, refAdmitRatio float64) (kpiCycleResult, error) {
 	var res kpiCycleResult
 	load := loadSnapshot{}
 	if d.metrics != nil {
@@ -265,7 +268,7 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ns
 				if len(values) < kpiSpaceMinDevices {
 					continue
 				}
-				_, bandAnomalies := DetectMajorBand(values)
+				_, bandAnomalies := DetectMajorBandWithBand(values, bandLow, bandHigh)
 				for _, a := range bandAnomalies {
 					anomalies = append(anomalies, kpiAnomaly{
 						Business: business, Node: node, Device: a.Device, Ts: now,

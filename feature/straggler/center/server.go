@@ -35,6 +35,7 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("GET /center/business/{name}/console/kpi", c.handleBusinessConsoleKPI)
 	mux.HandleFunc("GET /center/business/{name}/console/kpi/series", c.handleBusinessKPISeries)
 	mux.HandleFunc("POST /center/business/{name}/kpi_interval", c.handleBusinessKPIInterval)
+	mux.HandleFunc("POST /center/business/{name}/kpi_band", c.handleBusinessKPIBand)
 	mux.HandleFunc("POST /center/business/{name}/kpi_nsigma", c.handleBusinessKPINSigma)
 	mux.HandleFunc("POST /center/business/{name}/kpi_reference", c.handleBusinessKPIReference)
 	mux.HandleFunc("GET /center/business/{name}/kpi/filter", c.handleBusinessKPIFilterGet)
@@ -95,6 +96,8 @@ type businessStatus struct {
 	MinIntervalSec         int64             `json:"min_interval_sec"`
 	IntervalWarning        string            `json:"interval_warning,omitempty"`
 	KPIDetectIntervalSec   int64             `json:"kpi_interval_sec"`
+	KPIBandLow             float64           `json:"kpi_band_low"`
+	KPIBandHigh            float64           `json:"kpi_band_high"`
 	KPINSigma              KPINSigma         `json:"kpi_nsigma"`
 	KPIReferenceAdmitRatio float64           `json:"kpi_reference_admit_ratio"`
 	Paused                 bool              `json:"paused"`
@@ -146,6 +149,7 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 	if b.IntervalSec > 0 && b.IntervalSec < minInterval {
 		warning = fmt.Sprintf("interval_sec %d below current minimum %d (report_timeout + 120s)", b.IntervalSec, minInterval)
 	}
+	bandLow, bandHigh := b.NormalizedKPIBand()
 	bs := businessStatus{
 		Name:                   b.Name,
 		IntervalSec:            b.IntervalSec,
@@ -155,6 +159,8 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 		MinIntervalSec:         minInterval,
 		IntervalWarning:        warning,
 		KPIDetectIntervalSec:   b.KPIDetectIntervalSec,
+		KPIBandLow:             bandLow,
+		KPIBandHigh:            bandHigh,
 		KPINSigma:              b.KPINSigma.Normalized(),
 		KPIReferenceAdmitRatio: b.NormalizedKPIReferenceAdmitRatio(),
 		Paused:                 b.Paused,

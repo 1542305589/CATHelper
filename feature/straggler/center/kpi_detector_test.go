@@ -48,7 +48,7 @@ func TestKPIDetectorSpaceAnomaly(t *testing.T) {
 	if _, err := c.kpi.Insert("biz", "d1", "node-a", samples); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
+	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, DefaultKPIBandLow, DefaultKPIBandHigh, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
 		t.Fatalf("runForBusiness: %v", err)
 	}
 	var count int
@@ -98,7 +98,7 @@ func TestKPIDetectorSpaceOnly(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
+	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, DefaultKPIBandLow, DefaultKPIBandHigh, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
 		t.Fatalf("runForBusiness: %v", err)
 	}
 	var timeCount int

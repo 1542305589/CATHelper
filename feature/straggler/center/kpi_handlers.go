@@ -282,6 +282,34 @@ func (c *Center) handleBusinessKPIInterval(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, map[string]any{"business": name, "kpi_interval_sec": req.IntervalSec})
 }
 
+// handleBusinessKPIBand updates the business's KPI space major-band bounds.
+func (c *Center) handleBusinessKPIBand(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var req struct {
+		Low  float64 `json:"low"`
+		High float64 `json:"high"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, `invalid body: {"low":0.7,"high":1.3}`, http.StatusBadRequest)
+		return
+	}
+	if !(req.Low > 0 && req.Low < 1 && req.High > 1 && req.High <= 10 && req.Low < req.High) {
+		http.Error(w, "band must satisfy 0 < low < 1 < high <= 10", http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	b := c.biz[name]
+	if b == nil {
+		c.mu.Unlock()
+		http.Error(w, "business not found", http.StatusNotFound)
+		return
+	}
+	b.KPIBandLow, b.KPIBandHigh = req.Low, req.High
+	c.save()
+	c.mu.Unlock()
+	writeJSON(w, map[string]any{"business": name, "kpi_band_low": req.Low, "kpi_band_high": req.High})
+}
+
 // handleBusinessKPINSigma updates one business's per-metric KPI n-sigma thresholds.
 func (c *Center) handleBusinessKPINSigma(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")

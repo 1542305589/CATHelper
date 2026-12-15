@@ -59,6 +59,8 @@ type Business struct {
 	VLLMMetrics            string            `json:"vllm_metrics,omitempty"`              // vllm /metrics endpoint URL (one per business)
 	Thresholds             config.Thresholds `json:"thresholds"`                          // merged-detection thresholds (zero = inherit center default)
 	KPIDetectIntervalSec   int64             `json:"kpi_interval_sec,omitempty"`          // KPI detection period (independent of profiler)
+	KPIBandLow             float64           `json:"kpi_band_low,omitempty"`              // normal-band lower bound (default 0.7)
+	KPIBandHigh            float64           `json:"kpi_band_high,omitempty"`             // normal-band upper bound (default 1.3)
 	Iterations             int               `json:"iterations,omitempty"`                // center trigger iterations, sent with every /daemon/trigger
 	LastReportTimeoutSec   int               `json:"last_report_timeout_sec,omitempty"`   // last auto report timeout (restart fallback)
 	KPINSigma              KPINSigma         `json:"kpi_nsigma,omitempty"`                // per-metric KPI n-sigma thresholds
@@ -89,6 +91,25 @@ type KPINSigma struct {
 	UtilSpace  float64 `json:"util_space"`
 	FreqTime   float64 `json:"freq_time"`
 	FreqSpace  float64 `json:"freq_space"`
+}
+
+// Default KPI space major-band bounds.
+const (
+	DefaultKPIBandLow  = 0.7
+	DefaultKPIBandHigh = 1.3
+)
+
+// NormalizedKPIBand returns the business's current normal-band bounds, falling
+// back to the defaults for legacy/invalid values.
+func (b *Business) NormalizedKPIBand() (low, high float64) {
+	low, high = b.KPIBandLow, b.KPIBandHigh
+	if low <= 0 || low >= 1 {
+		low = DefaultKPIBandLow
+	}
+	if high <= 1 || high <= low {
+		high = DefaultKPIBandHigh
+	}
+	return low, high
 }
 
 // DefaultKPIReferenceAdmitRatio is the default probability that an anomalous

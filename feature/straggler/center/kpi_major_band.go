@@ -19,6 +19,12 @@ type kpiBandAnomaly struct {
 // primitive. The clustering implementation owns the elbow-K / kmeans++ /
 // 0.7-1.3 band policy so the center and any other caller cannot drift.
 func DetectMajorBand(values map[int]float64) ([]float64, []kpiBandAnomaly) {
+	return DetectMajorBandWithBand(values, DefaultKPIBandLow, DefaultKPIBandHigh)
+}
+
+// DetectMajorBandWithBand is the configurable-band form used by the center's
+// per-business KPI detector.
+func DetectMajorBandWithBand(values map[int]float64, low, high float64) ([]float64, []kpiBandAnomaly) {
 	if len(values) < kpiSpaceMinDevices {
 		return nil, nil
 	}
@@ -31,7 +37,7 @@ func DetectMajorBand(values map[int]float64) ([]float64, []kpiBandAnomaly) {
 	for i, device := range devices {
 		raw[i] = values[device]
 	}
-	baselines, results := clustering.DetectMajorBand(raw)
+	baselines, results := clustering.DetectMajorBandWithBand(raw, low, high)
 	if len(results) == 0 {
 		return baselines, nil
 	}
