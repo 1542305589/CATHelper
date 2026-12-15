@@ -477,12 +477,12 @@ curl -s -X POST localhost:8080/daemon/stop
 | `POST /center/op_metric/{business}/{daemon}` | 守护进程上报 op_metric（`X-Match-Key` 鉴权） |
 | `POST /center/kpi/{business}/{daemon}` | 守护进程上报 NPU KPI 样本（`X-Match-Key` 鉴权；只发带 `vals` 的行） |
 | `POST /center/business/{name}/kpi_interval` | 修改该业务的 KPI 检测周期 `{"interval_sec":10}`（5–86400） |
-| `POST /center/business/{name}/kpi_nsigma` | 修改该业务 KPI n-sigma 阈值 `{"power_time","power_space","util_time","util_space","freq_time","freq_space"}`（0–20） |
+| `POST /center/business/{name}/kpi_nsigma` | 兼容保留的旧接口（当前空间 major-band 检测不使用；控制台已移除该配置面板） |
 | `POST /center/business/{name}/kpi_reference` | 修改异常点参考接纳率 `{"admit_ratio":0.1}`（0–1） |
 | `GET /center/business/{name}/kpi/devices` | 业务最新 KPI 中出现过的节点/device 列表（忽略 allowlist，供控制台选择） |
 | `GET /center/business/{name}/console/kpi` | 业务控制台 KPI 检测 tab：最近检测运行与异常 |
 
-中心 KPI 检测只做**空间维度**：每个指标、每轮对当前设备值做一次 1D KMeans（先 z-score，肘部法选 K=2..min(n,10)，kmeans++ seed 42），成员数最多的簇（并列则全部）作为 baseline；`v<=0` 不参与聚类；值落在任一 baseline 的 0.7~1.3 闭区间内为正常，否则记录异常（异常明细包含 `center` / `ratio`，最近 baseline 按 `|value/center-1|` 比值距离选取）。`active` 门控：business 最新时间戳上的每个 engine running ≥ 1（过期 engine 忽略）且 16 卡 `aicore_util` 中位数 ≥ 25%；没有新鲜 vLLM metrics 时为 `unknown`（不判 active / not_active）。参考窗口保留 50000 点 / 48h，只用于参考数据充足性和未来时间维度，不参与空间 baseline。连续 3 次 `active` 状态下的真实异常会自动触发一次该业务的 profiler 检测，触发后 10 分钟冷却。`global_shift`、`filterWorkingReference`、`kpiFreqTolerance` 已删除；KPI n-sigma 配置仍保留在结构和 API 中，但当前多基线带宽检测不使用 z 分数。
+中心 KPI 检测只做**空间维度**：每个指标、每轮对当前设备值做一次 1D KMeans（先 z-score，肘部法选 K=2..min(n,10)，kmeans++ seed 42），成员数最多的簇（并列则全部）作为 baseline；`v<=0` 不参与聚类；值落在任一 baseline 的 0.7~1.3 闭区间内为正常，否则记录异常（异常明细包含 `center` / `ratio`，最近 baseline 按 `|value/center-1|` 比值距离选取）。`active` 门控：business 最新时间戳上的每个 engine running ≥ 1（过期 engine 忽略）且 16 卡 `aicore_util` 中位数 ≥ 25%；没有新鲜 vLLM metrics 时为 `unknown`（不判 active / not_active）。参考窗口保留 50000 点 / 48h，只用于参考数据充足性和未来时间维度，不参与空间 baseline。连续 3 次 `active` 状态下的真实异常会自动触发一次该业务的 profiler 检测，触发后 10 分钟冷却。`global_shift`、`filterWorkingReference`、`kpiFreqTolerance` 已删除；KPI n-sigma 配置仅作为兼容字段保留在结构和旧 API 中，当前空间 major-band 检测不使用 z 分数；业务控制台已改为展示空间检测参数，不再提供 n-sigma 输入。
 | `GET /center/business/{name}/kpi/filter` | 查看节点 device 过滤（allowlist） |
 | `POST /center/business/{name}/kpi/filter` | 设置节点 device 过滤 `{"node","devices":[...],"filter_all":bool}`；空数组且 `filter_all=false`=不过滤，`filter_all=true`=全部 device 被过滤 |
 | `GET /center/business/{name}/history` | 业务检测历史 |

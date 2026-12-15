@@ -182,31 +182,15 @@
     </div>
 
     <div class="card">
-      <h2>KPI n-sigma</h2>
+      <h2>KPI 空间检测参数</h2>
       <div class="body">
-        <div class="th-grid">
-          <label for="nsPowerTime">power 时间 n</label>
-          <input id="nsPowerTime" type="number" step="0.1" min="0.1" max="20">
-          <span class="unit">默认 4</span>
-          <label for="nsPowerSpace">power 空间 n</label>
-          <input id="nsPowerSpace" type="number" step="0.1" min="0.1" max="20">
-          <span class="unit">默认 4</span>
-          <label for="nsUtilTime">util 时间 n</label>
-          <input id="nsUtilTime" type="number" step="0.1" min="0.1" max="20">
-          <span class="unit">默认 4</span>
-          <label for="nsUtilSpace">util 空间 n</label>
-          <input id="nsUtilSpace" type="number" step="0.1" min="0.1" max="20">
-          <span class="unit">默认 4</span>
-          <label for="nsFreqTime">freq 时间 n</label>
-          <input id="nsFreqTime" type="number" step="0.1" min="0.1" max="20">
-          <span class="unit">默认 3</span>
-          <label for="nsFreqSpace">freq 空间 n</label>
-          <input id="nsFreqSpace" type="number" step="0.1" min="0.1" max="20">
-          <span class="unit">默认 3</span>
-        </div>
-        <div class="controls" style="margin-top:12px;">
-          <button class="primary" id="btnKPINSigma">保存 n-sigma</button>
-        </div>
+        <dl class="kv">
+          <dt>检测维度</dt><dd>仅空间（时间维度已关闭）</dd>
+          <dt>检测指标</dt><dd>power / aicore_util / aicore_freq</dd>
+          <dt>算法</dt><dd>多基线 1D KMeans（major-band）</dd>
+          <dt>正常区间</dt><dd>最近 baseline × 0.7 ~ × 1.3（闭区间）</dd>
+          <dt>最少设备数</dt><dd>3 张</dd>
+        </dl>
         <div class="th-grid" style="margin-top:12px;">
           <label for="nsRefAdmit">异常参考接纳率</label>
           <input id="nsRefAdmit" type="number" step="0.05" min="0.01" max="1">
@@ -215,7 +199,7 @@
         <div class="controls" style="margin-top:8px;">
           <button id="btnKPIReference">保存参考接纳率</button>
         </div>
-        <div class="muted" style="margin-top:8px;font-size:11px;">只影响该业务后续 KPI 检测。</div>
+        <div class="muted" style="margin-top:8px;font-size:11px;">参考接纳率只影响异常点是否进入参考样本；空间检测本身不使用 n-sigma / median / MAD / z 分数。</div>
       </div>
     </div>
 
@@ -394,7 +378,6 @@ function renderStatus(b) {
   latestThresholds = th;
   latestDefaults = b.default_thresholds || {};
   fillThresholdInputs(th);
-  fillKPINSigmaInputs(b.kpi_nsigma || {});
   fillKPIReferenceInputs(b.kpi_reference_admit_ratio);
   $('vTotal').textContent = b.cycles_total != null ? b.cycles_total : '—';
   $('vFailed').textContent = b.cycles_failed != null ? b.cycles_failed : '—';
@@ -1100,35 +1083,6 @@ $('btnKPIReference').onclick = async () => {
     setTimeout(refresh, 400);
   } catch(e) { toast('操作失败：' + e.message, false); }
 };
-$('btnKPINSigma').onclick = async () => {
-  const body = {
-    power_time: parseFloat($('nsPowerTime').value),
-    power_space: parseFloat($('nsPowerSpace').value),
-    util_time: parseFloat($('nsUtilTime').value),
-    util_space: parseFloat($('nsUtilSpace').value),
-    freq_time: parseFloat($('nsFreqTime').value),
-    freq_space: parseFloat($('nsFreqSpace').value),
-  };
-  for (const [k, v] of Object.entries(body)) {
-    if (!(v > 0) || v > 20) { toast('n-sigma 需在 (0, 20] 之间', false); return; }
-  }
-  try {
-    await post('/center/business/' + encodeURIComponent(BIZ) + '/kpi_nsigma', body);
-    toast('KPI n-sigma 已更新', true);
-    setTimeout(refresh, 400);
-  } catch(e) { toast('操作失败：' + e.message, false); }
-};
-function fillKPINSigmaInputs(ns, force) {
-  const d = { power_time:4, power_space:4, util_time:4, util_space:4, freq_time:3, freq_space:3 };
-  const set = (id, val) => { if (val != null && (force || !$(id).value)) $(id).value = val; };
-  set('nsPowerTime', ns.power_time ?? d.power_time);
-  set('nsPowerSpace', ns.power_space ?? d.power_space);
-  set('nsUtilTime', ns.util_time ?? d.util_time);
-  set('nsUtilSpace', ns.util_space ?? d.util_space);
-  set('nsFreqTime', ns.freq_time ?? d.freq_time);
-  set('nsFreqSpace', ns.freq_space ?? d.freq_space);
-}
-
 function fillKPIReferenceInputs(v, force) {
   const set = (id, val) => { if (val != null && (force || !$(id).value)) $(id).value = val; };
   set('nsRefAdmit', v != null ? v : 0.1);
