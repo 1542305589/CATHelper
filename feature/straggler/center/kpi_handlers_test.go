@@ -260,13 +260,17 @@ func TestBusinessKPIIntervalAPI(t *testing.T) {
 
 func TestBusinessKPIBandAPI(t *testing.T) {
 	c := newKPITestCenter(t)
-	rr := serveCenter(c, http.MethodPost, "/center/business/biz/kpi_band", `{"low":0.8,"high":1.2}`, nil)
+	rr := serveCenter(c, http.MethodPost, "/center/business/biz/kpi_band", `{"low":0.8,"high":1.2,"k":6}`, nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("kpi_band status = %d, body=%s", rr.Code, rr.Body.String())
 	}
 	b := c.biz["biz"]
-	if b.KPIBandLow != 0.8 || b.KPIBandHigh != 1.2 {
-		t.Fatalf("band = %v/%v, want 0.8/1.2", b.KPIBandLow, b.KPIBandHigh)
+	if b.KPIBandLow != 0.8 || b.KPIBandHigh != 1.2 || b.KPIKMeansK != 6 {
+		t.Fatalf("band/k = %v/%v/%d, want 0.8/1.2/6", b.KPIBandLow, b.KPIBandHigh, b.KPIKMeansK)
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_band", `{"low":0.8,"high":1.2,"k":11}`, nil)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid k status = %d, want 400", rr.Code)
 	}
 	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_band", `{"low":1.2,"high":1.1}`, nil)
 	if rr.Code != http.StatusBadRequest {

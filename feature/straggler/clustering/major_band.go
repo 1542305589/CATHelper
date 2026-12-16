@@ -33,12 +33,18 @@ type MajorBandResult struct {
 // DetectMajorBand is the default [0.7, 1.3] wrapper; callers that expose a
 // configurable band use DetectMajorBandWithBand.
 func DetectMajorBand(values []float64) ([]float64, []MajorBandResult) {
-	return DetectMajorBandWithBand(values, 0.7, 1.3)
+	return DetectMajorBandWithK(values, 0.7, 1.3, 0)
 }
 
 // DetectMajorBandWithBand is DetectMajorBand with configurable normal-band
-// bounds. Invalid bounds fall back to the default [0.7, 1.3].
+// bounds and automatic elbow K. Invalid bounds fall back to the default [0.7, 1.3].
 func DetectMajorBandWithBand(values []float64, low, high float64) ([]float64, []MajorBandResult) {
+	return DetectMajorBandWithK(values, low, high, 0)
+}
+
+// DetectMajorBandWithK is DetectMajorBandWithBand with an optional manual K.
+// k <= 0 uses the elbow-method automatic K; k > 0 is clamped to [1, len(values)].
+func DetectMajorBandWithK(values []float64, low, high float64, k int) ([]float64, []MajorBandResult) {
 	if low <= 0 || low >= 1 {
 		low = 0.7
 	}
@@ -54,7 +60,11 @@ func DetectMajorBandWithBand(values []float64, low, high float64) ([]float64, []
 	}
 
 	z := zscore(vals)
-	k := elbowK(z)
+	if k <= 0 {
+		k = elbowK(z)
+	} else if k > len(vals) {
+		k = len(vals)
+	}
 	clusters := kmeans(z, k)
 
 	maxSize := 0

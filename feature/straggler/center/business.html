@@ -191,6 +191,9 @@
           <label for="kpiBandHigh">正常区间上限</label>
           <input id="kpiBandHigh" type="number" step="0.01" min="1.01" max="10">
           <span class="unit">默认 1.3</span>
+          <label for="kpiK">KMeans K</label>
+          <input id="kpiK" type="number" step="1" min="0" max="10">
+          <span class="unit">0 = 肘部法自动，1~10 手动</span>
         </div>
         <div class="controls" style="margin-top:12px;">
           <button class="primary" id="btnKPIBand">保存检测参数</button>
@@ -374,7 +377,7 @@ function renderStatus(b) {
   latestThresholds = th;
   latestDefaults = b.default_thresholds || {};
   fillThresholdInputs(th);
-  fillKPIBandInputs(b.kpi_band_low, b.kpi_band_high);
+  fillKPIBandInputs(b.kpi_band_low, b.kpi_band_high, b.kpi_kmeans_k);
   $('vTotal').textContent = b.cycles_total != null ? b.cycles_total : '—';
   $('vFailed').textContent = b.cycles_failed != null ? b.cycles_failed : '—';
   $('vNext').textContent = timeFmt(b.next_trigger);
@@ -1073,20 +1076,26 @@ $('btnKPIInterval').onclick = async () => {
 $('btnKPIBand').onclick = async () => {
   const low = parseFloat($('kpiBandLow').value);
   const high = parseFloat($('kpiBandHigh').value);
+  const k = parseInt($('kpiK').value, 10);
   if (!(low > 0 && low < 1 && high > 1 && high <= 10 && low < high)) {
     toast('检测区间需满足 0 < 下限 < 1 < 上限 <= 10', false);
     return;
   }
+  if (!Number.isInteger(k) || k < 0 || k > 10) {
+    toast('KMeans K 需为 0（自动）或 1~10', false);
+    return;
+  }
   try {
-    await post('/center/business/' + encodeURIComponent(BIZ) + '/kpi_band', { low, high });
+    await post('/center/business/' + encodeURIComponent(BIZ) + '/kpi_band', { low, high, k });
     toast('KPI 检测参数已更新', true);
     setTimeout(refresh, 400);
   } catch(e) { toast('操作失败：' + e.message, false); }
 };
-function fillKPIBandInputs(low, high, force) {
+function fillKPIBandInputs(low, high, k, force) {
   const set = (id, val) => { if (val != null && (force || !$(id).value)) $(id).value = val; };
   set('kpiBandLow', low != null ? low : 0.7);
   set('kpiBandHigh', high != null ? high : 1.3);
+  set('kpiK', k != null ? k : 0);
 }
 
 function fillThresholdInputs(th, force) {

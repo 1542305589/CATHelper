@@ -22,9 +22,14 @@ func DetectMajorBand(values map[int]float64) ([]float64, []kpiBandAnomaly) {
 	return DetectMajorBandWithBand(values, DefaultKPIBandLow, DefaultKPIBandHigh)
 }
 
-// DetectMajorBandWithBand is the configurable-band form used by the center's
-// per-business KPI detector.
+// DetectMajorBandWithBand is the configurable-band form with automatic elbow K.
 func DetectMajorBandWithBand(values map[int]float64, low, high float64) ([]float64, []kpiBandAnomaly) {
+	return DetectMajorBandWithK(values, low, high, 0)
+}
+
+// DetectMajorBandWithK is the configurable-band/manual-K form used by the
+// center's per-business KPI detector. k <= 0 means elbow-method automatic K.
+func DetectMajorBandWithK(values map[int]float64, low, high float64, k int) ([]float64, []kpiBandAnomaly) {
 	if len(values) < kpiSpaceMinDevices {
 		return nil, nil
 	}
@@ -37,7 +42,7 @@ func DetectMajorBandWithBand(values map[int]float64, low, high float64) ([]float
 	for i, device := range devices {
 		raw[i] = values[device]
 	}
-	baselines, results := clustering.DetectMajorBandWithBand(raw, low, high)
+	baselines, results := clustering.DetectMajorBandWithK(raw, low, high, k)
 	if len(results) == 0 {
 		return baselines, nil
 	}

@@ -288,13 +288,18 @@ func (c *Center) handleBusinessKPIBand(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Low  float64 `json:"low"`
 		High float64 `json:"high"`
+		K    *int    `json:"k"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		http.Error(w, `invalid body: {"low":0.7,"high":1.3}`, http.StatusBadRequest)
+		http.Error(w, `invalid body: {"low":0.7,"high":1.3,"k":0}`, http.StatusBadRequest)
 		return
 	}
 	if !(req.Low > 0 && req.Low < 1 && req.High > 1 && req.High <= 10 && req.Low < req.High) {
 		http.Error(w, "band must satisfy 0 < low < 1 < high <= 10", http.StatusBadRequest)
+		return
+	}
+	if req.K != nil && (*req.K < 0 || *req.K > 10) {
+		http.Error(w, "k must be 0 (elbow auto) or 1..10", http.StatusBadRequest)
 		return
 	}
 	c.mu.Lock()
@@ -305,9 +310,13 @@ func (c *Center) handleBusinessKPIBand(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.KPIBandLow, b.KPIBandHigh = req.Low, req.High
+	if req.K != nil {
+		b.KPIKMeansK = *req.K
+	}
+	k := b.NormalizedKPIKMeansK()
 	c.save()
 	c.mu.Unlock()
-	writeJSON(w, map[string]any{"business": name, "kpi_band_low": req.Low, "kpi_band_high": req.High})
+	writeJSON(w, map[string]any{"business": name, "kpi_band_low": req.Low, "kpi_band_high": req.High, "kpi_kmeans_k": k})
 }
 
 // handleBusinessKPINSigma updates one business's per-metric KPI n-sigma thresholds.

@@ -98,6 +98,7 @@ type businessStatus struct {
 	KPIDetectIntervalSec   int64             `json:"kpi_interval_sec"`
 	KPIBandLow             float64           `json:"kpi_band_low"`
 	KPIBandHigh            float64           `json:"kpi_band_high"`
+	KPIKMeansK             int               `json:"kpi_kmeans_k"`
 	KPINSigma              KPINSigma         `json:"kpi_nsigma"`
 	KPIReferenceAdmitRatio float64           `json:"kpi_reference_admit_ratio"`
 	Paused                 bool              `json:"paused"`
@@ -161,6 +162,7 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 		KPIDetectIntervalSec:   b.KPIDetectIntervalSec,
 		KPIBandLow:             bandLow,
 		KPIBandHigh:            bandHigh,
+		KPIKMeansK:             b.NormalizedKPIKMeansK(),
 		KPINSigma:              b.KPINSigma.Normalized(),
 		KPIReferenceAdmitRatio: b.NormalizedKPIReferenceAdmitRatio(),
 		Paused:                 b.Paused,

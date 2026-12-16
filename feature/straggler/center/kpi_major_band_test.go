@@ -24,6 +24,16 @@ func TestDetectMajorBandWithCustomBand(t *testing.T) {
 	}
 }
 
+func TestDetectMajorBandWithManualK(t *testing.T) {
+	values := bandValues(100, 100, 100, 100, 100, 135)
+	if _, anomalies := DetectMajorBandWithK(values, 0.7, 1.3, 1); len(anomalies) != 0 {
+		t.Fatalf("k=1 should use one overall baseline and leave 135 inside: %+v", anomalies)
+	}
+	if _, anomalies := DetectMajorBandWithK(values, 0.7, 1.3, 2); len(anomalies) != 1 {
+		t.Fatalf("k=2 should split 135 out as anomalous: %+v", anomalies)
+	}
+}
+
 func TestDetectMajorBandNormal(t *testing.T) {
 	baselines, anomalies := DetectMajorBand(bandValues(
 		98, 99, 100, 100, 100, 100, 101, 101,
