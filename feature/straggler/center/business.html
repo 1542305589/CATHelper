@@ -260,7 +260,7 @@
         <div style="overflow:auto; max-height:36vh;">
           <table>
             <!-- KPI detail table mirrors the actual space-only major-band detector: nearest baseline = closest baseline cluster center, ratio = value/nearest baseline, band = 0.7*nearest baseline ~ 1.3*nearest baseline, baseline_count = number of major baselines. Legacy median/MAD/z columns are not produced by the detector and are intentionally omitted. -->
-            <thead><tr><th>时间</th><th>node</th><th>device</th><th>metric</th><th>维度</th><th>value</th><th>最近基线</th><th>比值</th><th>基线数</th><th>判定区间</th></tr></thead>
+            <thead><tr><th>时间</th><th>node</th><th>device</th><th>metric</th><th>维度</th><th>value</th><th>最近基线</th><th>比值</th><th>基线数</th><th>判定区间</th><th>分簇情况</th></tr></thead>
             <tbody id="kpiDetailBody"></tbody>
           </table>
         </div>
@@ -713,6 +713,33 @@ function kpiCount(v) {
   return String(v);
 }
 
+function kpiClustersNode(a) {
+  const frag = document.createDocumentFragment();
+  const clusters = Array.isArray(a.clusters) ? a.clusters : [];
+  if (!clusters.length) {
+    frag.appendChild(document.createTextNode('—'));
+    return frag;
+  }
+  frag.appendChild(document.createTextNode('['));
+  clusters.forEach((cl, ci) => {
+    if (ci) frag.appendChild(document.createTextNode(','));
+    frag.appendChild(document.createTextNode('('));
+    (cl || []).forEach((p, pi) => {
+      if (pi) frag.appendChild(document.createTextNode(','));
+      const span = document.createElement('span');
+      span.textContent = kpiNum(p.value, 2);
+      if (p.device === a.device) {
+        span.style.color = 'var(--red)';
+        span.style.fontWeight = '600';
+      }
+      frag.appendChild(span);
+    });
+    frag.appendChild(document.createTextNode(')'));
+  });
+  frag.appendChild(document.createTextNode(']'));
+  return frag;
+}
+
 function renderKPIDetail(d, ts) {
   const anomalies = d.anomalies || [];
   const tb = $('kpiDetailBody');
@@ -736,6 +763,9 @@ function renderKPIDetail(d, ts) {
       td.textContent = v;
       tr.appendChild(td);
     });
+    const clusterCell = document.createElement('td');
+    clusterCell.appendChild(kpiClustersNode(a));
+    tr.appendChild(clusterCell);
     tb.appendChild(tr);
   });
   $('kpiDetailEmpty').style.display = anomalies.length ? 'none' : 'block';

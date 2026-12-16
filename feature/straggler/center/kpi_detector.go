@@ -269,13 +269,13 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ba
 				if len(values) < kpiSpaceMinDevices {
 					continue
 				}
-				_, bandAnomalies := DetectMajorBandWithK(values, bandLow, bandHigh, kmeansK)
+				_, bandAnomalies, clusters := DetectMajorBandDetailed(values, bandLow, bandHigh, kmeansK)
 				for _, a := range bandAnomalies {
 					anomalies = append(anomalies, kpiAnomaly{
 						Business: business, Node: node, Device: a.Device, Ts: now,
 						Metric: spec.name, Kind: "space", Value: a.Value,
 						Median: a.Center, Center: a.Center, Ratio: a.Ratio,
-						BaselineCount: a.BaselineCount,
+						BaselineCount: a.BaselineCount, Clusters: clusters,
 					})
 				}
 			}

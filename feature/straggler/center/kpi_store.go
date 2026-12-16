@@ -129,6 +129,7 @@ func newKPIStore(path string, logf func(format string, args ...any)) (*kpiStore,
 			center REAL NOT NULL DEFAULT 0,
 			ratio REAL NOT NULL DEFAULT 0,
 			baseline_count INTEGER NOT NULL DEFAULT 0,
+			clusters TEXT NOT NULL DEFAULT '',
 			reference_admitted INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL,
 			PRIMARY KEY (business, node, device, ts, metric, kind)
@@ -685,6 +686,7 @@ func ensureKPIAnomalyColumns(db *sql.DB) error {
 		{"center", "center REAL NOT NULL DEFAULT 0"},
 		{"ratio", "ratio REAL NOT NULL DEFAULT 0"},
 		{"baseline_count", "baseline_count INTEGER NOT NULL DEFAULT 0"},
+		{"clusters", "clusters TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, col := range cols {
 		if existing[col.name] {
@@ -774,20 +776,21 @@ func ensureKPILoadColumns(db *sql.DB) error {
 
 // kpiAnomaly is one detected space anomaly (and, for historical rows, time).
 type kpiAnomaly struct {
-	Business          string  `json:"business"`
-	Node              string  `json:"node"`
-	Device            int     `json:"device"`
-	Ts                int64   `json:"ts"`
-	Metric            string  `json:"metric"`
-	Kind              string  `json:"kind"` // "time" or "space"
-	Value             float64 `json:"value"`
-	Median            float64 `json:"median"`
-	Mad               float64 `json:"mad"`
-	Z                 float64 `json:"z"`
-	Center            float64 `json:"center"`
-	Ratio             float64 `json:"ratio"`
-	BaselineCount     int     `json:"baseline_count"`
-	ReferenceAdmitted bool    `json:"-"`
+	Business          string              `json:"business"`
+	Node              string              `json:"node"`
+	Device            int                 `json:"device"`
+	Ts                int64               `json:"ts"`
+	Metric            string              `json:"metric"`
+	Kind              string              `json:"kind"` // "time" or "space"
+	Value             float64             `json:"value"`
+	Median            float64             `json:"median"`
+	Mad               float64             `json:"mad"`
+	Z                 float64             `json:"z"`
+	Center            float64             `json:"center"`
+	Ratio             float64             `json:"ratio"`
+	BaselineCount     int                 `json:"baseline_count"`
+	Clusters          [][]kpiClusterPoint `json:"clusters,omitempty"`
+	ReferenceAdmitted bool                `json:"-"`
 }
 
 // kpiSeriesRow is one downsampled (1-minute) chart point.
@@ -1032,17 +1035,25 @@ func (s *kpiStore) insertAnomaliesOnce(items []kpiAnomaly) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO kpi_anomaly
-		(business, node, device, ts, metric, kind, value, median, mad, z, center, ratio, baseline_count, reference_admitted, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(business, node, device, ts, metric, kind, value, median, mad, z, center, ratio, baseline_count, clusters, reference_admitted, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	now := time.Now().Unix()
 	for _, item := range items {
+		clustersJSON := ""
+		if len(item.Clusters) > 0 {
+			raw, err := json.Marshal(item.Clusters)
+			if err != nil {
+				return err
+			}
+			clustersJSON = string(raw)
+		}
 		if _, err := stmt.Exec(item.Business, item.Node, item.Device, item.Ts, item.Metric,
 			item.Kind, item.Value, item.Median, item.Mad, item.Z, item.Center, item.Ratio,
-			item.BaselineCount, boolInt(item.ReferenceAdmitted), now); err != nil {
+			item.BaselineCount, clustersJSON, boolInt(item.ReferenceAdmitted), now); err != nil {
 			return err
 		}
 	}
@@ -1152,7 +1163,7 @@ func (s *kpiStore) AnomaliesAt(business string, ts int64) ([]kpiAnomaly, error) 
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("kpi store disabled")
 	}
-	rows, err := s.db.Query(`SELECT business, node, device, ts, metric, kind, value, median, mad, z, center, ratio, baseline_count
+	rows, err := s.db.Query(`SELECT business, node, device, ts, metric, kind, value, median, mad, z, center, ratio, baseline_count, clusters
 		FROM kpi_anomaly WHERE business = ? AND ts = ? ORDER BY node, device, metric, kind`, business, ts)
 	if err != nil {
 		return nil, err
@@ -1161,9 +1172,13 @@ func (s *kpiStore) AnomaliesAt(business string, ts int64) ([]kpiAnomaly, error) 
 	out := make([]kpiAnomaly, 0)
 	for rows.Next() {
 		var a kpiAnomaly
+		var clustersJSON string
 		if err := rows.Scan(&a.Business, &a.Node, &a.Device, &a.Ts, &a.Metric, &a.Kind,
-			&a.Value, &a.Median, &a.Mad, &a.Z, &a.Center, &a.Ratio, &a.BaselineCount); err != nil {
+			&a.Value, &a.Median, &a.Mad, &a.Z, &a.Center, &a.Ratio, &a.BaselineCount, &clustersJSON); err != nil {
 			return nil, err
+		}
+		if clustersJSON != "" {
+			_ = json.Unmarshal([]byte(clustersJSON), &a.Clusters)
 		}
 		out = append(out, a)
 	}
@@ -1254,7 +1269,7 @@ func (s *kpiStore) RecentAnomalies(business string, limit int) ([]kpiAnomaly, er
 	if limit <= 0 {
 		limit = 200
 	}
-	rows, err := s.db.Query(`SELECT business, node, device, ts, metric, kind, value, median, mad, z, center, ratio, baseline_count
+	rows, err := s.db.Query(`SELECT business, node, device, ts, metric, kind, value, median, mad, z, center, ratio, baseline_count, clusters
 		FROM kpi_anomaly WHERE business = ? ORDER BY ts DESC, device, metric LIMIT ?`, business, limit)
 	if err != nil {
 		return nil, err
@@ -1263,9 +1278,13 @@ func (s *kpiStore) RecentAnomalies(business string, limit int) ([]kpiAnomaly, er
 	out := make([]kpiAnomaly, 0)
 	for rows.Next() {
 		var a kpiAnomaly
+		var clustersJSON string
 		if err := rows.Scan(&a.Business, &a.Node, &a.Device, &a.Ts, &a.Metric, &a.Kind,
-			&a.Value, &a.Median, &a.Mad, &a.Z, &a.Center, &a.Ratio, &a.BaselineCount); err != nil {
+			&a.Value, &a.Median, &a.Mad, &a.Z, &a.Center, &a.Ratio, &a.BaselineCount, &clustersJSON); err != nil {
 			return nil, err
+		}
+		if clustersJSON != "" {
+			_ = json.Unmarshal([]byte(clustersJSON), &a.Clusters)
 		}
 		out = append(out, a)
 	}

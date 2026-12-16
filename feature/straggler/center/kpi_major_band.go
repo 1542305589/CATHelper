@@ -27,11 +27,25 @@ func DetectMajorBandWithBand(values map[int]float64, low, high float64) ([]float
 	return DetectMajorBandWithK(values, low, high, 0)
 }
 
+// kpiClusterPoint is one device's value in a kmeans cluster; the UI renders
+// values and highlights the anomalous device.
+type kpiClusterPoint struct {
+	Device int     `json:"device"`
+	Value  float64 `json:"value"`
+}
+
 // DetectMajorBandWithK is the configurable-band/manual-K form used by the
 // center's per-business KPI detector. k <= 0 means elbow-method automatic K.
 func DetectMajorBandWithK(values map[int]float64, low, high float64, k int) ([]float64, []kpiBandAnomaly) {
+	baselines, anomalies, _ := DetectMajorBandDetailed(values, low, high, k)
+	return baselines, anomalies
+}
+
+// DetectMajorBandDetailed is DetectMajorBandWithK plus the per-cluster device
+// assignment for anomaly display.
+func DetectMajorBandDetailed(values map[int]float64, low, high float64, k int) ([]float64, []kpiBandAnomaly, [][]kpiClusterPoint) {
 	if len(values) < kpiSpaceMinDevices {
-		return nil, nil
+		return nil, nil, nil
 	}
 	devices := make([]int, 0, len(values))
 	for device := range values {
@@ -42,9 +56,43 @@ func DetectMajorBandWithK(values map[int]float64, low, high float64, k int) ([]f
 	for i, device := range devices {
 		raw[i] = values[device]
 	}
-	baselines, results := clustering.DetectMajorBandWithK(raw, low, high, k)
+	baselines, results, rawClusters := clustering.DetectMajorBandDetailed(raw, low, high, k)
+	clusters := make([][]kpiClusterPoint, 0, len(rawClusters))
+	for _, cl := range rawClusters {
+		pts := make([]kpiClusterPoint, 0, len(cl))
+		for _, p := range cl {
+			pts = append(pts, kpiClusterPoint{Device: devices[p.Index], Value: p.Value})
+		}
+		sort.Slice(pts, func(i, j int) bool {
+			if pts[i].Value != pts[j].Value {
+				return pts[i].Value < pts[j].Value
+			}
+			return pts[i].Device < pts[j].Device
+		})
+		if len(pts) > 0 {
+			clusters = append(clusters, pts)
+		}
+	}
+	clusterMean := func(pts []kpiClusterPoint) float64 {
+		var sum float64
+		for _, p := range pts {
+			sum += p.Value
+		}
+		if len(pts) == 0 {
+			return 0
+		}
+		return sum / float64(len(pts))
+	}
+	sort.Slice(clusters, func(i, j int) bool {
+		mi, mj := clusterMean(clusters[i]), clusterMean(clusters[j])
+		if mi != mj {
+			return mi < mj
+		}
+		return clusters[i][0].Device < clusters[j][0].Device
+	})
+
 	if len(results) == 0 {
-		return baselines, nil
+		return baselines, nil, clusters
 	}
 	anomalies := make([]kpiBandAnomaly, 0, len(results))
 	for _, r := range results {
@@ -56,5 +104,5 @@ func DetectMajorBandWithK(values map[int]float64, low, high float64, k int) ([]f
 			BaselineCount: len(baselines),
 		})
 	}
-	return baselines, anomalies
+	return baselines, anomalies, clusters
 }

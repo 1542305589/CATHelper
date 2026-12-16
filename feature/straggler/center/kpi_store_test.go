@@ -324,6 +324,7 @@ func TestKPIStoreAnomalyCenterRatio(t *testing.T) {
 	if err := s.InsertAnomalies([]kpiAnomaly{{
 		Business: "biz", Node: "node-a", Device: 3, Ts: 100,
 		Metric: "power", Kind: "space", Value: 140, Center: 100, Ratio: 1.4,
+		Clusters: [][]kpiClusterPoint{{{Device: 0, Value: 100}, {Device: 1, Value: 100}, {Device: 2, Value: 100}, {Device: 3, Value: 140}}},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -333,6 +334,9 @@ func TestKPIStoreAnomalyCenterRatio(t *testing.T) {
 	}
 	if len(at) != 1 || at[0].Center != 100 || at[0].Ratio != 1.4 {
 		t.Fatalf("AnomaliesAt = %+v, want center=100 ratio=1.4", at)
+	}
+	if len(at[0].Clusters) != 1 || len(at[0].Clusters[0]) != 4 || at[0].Clusters[0][3].Device != 3 || at[0].Clusters[0][3].Value != 140 {
+		t.Fatalf("AnomaliesAt clusters = %+v, want 4 points with device 3 value 140", at[0].Clusters)
 	}
 	recent, err := s.RecentAnomalies("biz", 10)
 	if err != nil {

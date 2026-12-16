@@ -13,6 +13,12 @@ type MajorBandResult struct {
 	Ratio  float64 // Value / Center
 }
 
+// MajorBandPoint is one positive value assigned to a major-band kmeans cluster.
+type MajorBandPoint struct {
+	Index int // index into the caller's original values
+	Value float64
+}
+
 // DetectMajorBand implements the KPI multi-baseline space detector:
 //
 //  1. Values <= 0 are excluded from clustering (they cannot be a baseline and
@@ -45,6 +51,13 @@ func DetectMajorBandWithBand(values []float64, low, high float64) ([]float64, []
 // DetectMajorBandWithK is DetectMajorBandWithBand with an optional manual K.
 // k <= 0 uses the elbow-method automatic K; k > 0 is clamped to [1, len(values)].
 func DetectMajorBandWithK(values []float64, low, high float64, k int) ([]float64, []MajorBandResult) {
+	baselines, results, _ := DetectMajorBandDetailed(values, low, high, k)
+	return baselines, results
+}
+
+// DetectMajorBandDetailed is DetectMajorBandWithK plus the per-cluster
+// assignment of every positive input value (used for KPI anomaly display).
+func DetectMajorBandDetailed(values []float64, low, high float64, k int) ([]float64, []MajorBandResult, [][]MajorBandPoint) {
 	if low <= 0 || low >= 1 {
 		low = 0.7
 	}
@@ -52,11 +65,11 @@ func DetectMajorBandWithK(values []float64, low, high float64, k int) ([]float64
 		high = 1.3
 	}
 	if len(values) < 3 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	idx, vals := filterPositive(values)
 	if len(vals) < 2 {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	z := zscore(vals)
@@ -65,12 +78,22 @@ func DetectMajorBandWithK(values []float64, low, high float64, k int) ([]float64
 	} else if k > len(vals) {
 		k = len(vals)
 	}
-	clusters := kmeans(z, k)
+	clusterIdx := kmeans(z, k)
+	clusters := make([][]MajorBandPoint, 0, len(clusterIdx))
+	for _, cl := range clusterIdx {
+		pts := make([]MajorBandPoint, 0, len(cl))
+		for _, li := range cl {
+			pts = append(pts, MajorBandPoint{Index: idx[li], Value: vals[li]})
+		}
+		if len(pts) > 0 {
+			clusters = append(clusters, pts)
+		}
+	}
 
 	maxSize := 0
-	centers := make([]float64, len(clusters))
-	sizes := make([]int, len(clusters))
-	for i, cl := range clusters {
+	centers := make([]float64, len(clusterIdx))
+	sizes := make([]int, len(clusterIdx))
+	for i, cl := range clusterIdx {
 		centers[i] = clusterMean(cl, vals)
 		sizes[i] = len(cl)
 		if len(cl) > maxSize {
@@ -78,7 +101,7 @@ func DetectMajorBandWithK(values []float64, low, high float64, k int) ([]float64
 		}
 	}
 	var baselines []float64
-	for i := range clusters {
+	for i := range clusterIdx {
 		if sizes[i] > 0 && sizes[i] == maxSize {
 			baselines = append(baselines, centers[i])
 		}
@@ -112,7 +135,7 @@ func DetectMajorBandWithK(values []float64, low, high float64, k int) ([]float64
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
-	return baselines, out
+	return baselines, out, clusters
 }
 
 // nearestBaseline selects the baseline center with the smallest ratio distance

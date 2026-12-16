@@ -24,6 +24,17 @@ func TestDetectMajorBandWithCustomBand(t *testing.T) {
 	}
 }
 
+func TestDetectMajorBandDetailedClusters(t *testing.T) {
+	values := map[int]float64{0: 100, 1: 100, 2: 100, 3: 100, 4: 100, 5: 135}
+	_, anomalies, clusters := DetectMajorBandDetailed(values, 0.7, 1.3, 2)
+	if len(anomalies) != 1 || anomalies[0].Device != 5 {
+		t.Fatalf("anomalies = %+v, want device 5", anomalies)
+	}
+	if len(clusters) != 2 || len(clusters[0]) != 5 || len(clusters[1]) != 1 || clusters[1][0].Value != 135 {
+		t.Fatalf("clusters = %+v, want 5x100 then 1x135", clusters)
+	}
+}
+
 func TestDetectMajorBandWithManualK(t *testing.T) {
 	values := bandValues(100, 100, 100, 100, 100, 135)
 	if _, anomalies := DetectMajorBandWithK(values, 0.7, 1.3, 1); len(anomalies) != 0 {
