@@ -10,6 +10,14 @@ import (
 // Prometheus text body, accepting BOTH the modern TPOT name
 // (vllm:inter_token_latency_seconds) and the legacy name
 // (vllm:time_per_output_token_seconds).
+func TestParsePromLineMalformedDoesNotPanic(t *testing.T) {
+	for _, line := range []string{"}abcdef{", "{", "}foo{bar 1", "name{engine=\"x\""} {
+		if _, _, _, ok := parsePromLine(line); ok {
+			t.Fatalf("malformed line %q parsed as valid", line)
+		}
+	}
+}
+
 func TestParseVLLMMetrics(t *testing.T) {
 	text := `# HELP vllm:time_to_first_token_seconds Histogram of time to first token in seconds.
 # TYPE vllm:time_to_first_token_seconds histogram

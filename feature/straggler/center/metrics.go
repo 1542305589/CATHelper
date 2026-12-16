@@ -410,10 +410,14 @@ func parsePromLine(line string) (name, labels string, value float64, ok bool) {
 		return fields[0], "", v, true
 	}
 	name = line[:open]
-	closeIdx := strings.IndexByte(line, '}')
-	if closeIdx < 0 {
+	// Look for the closing brace AFTER the opening one. Searching the whole
+	// line can return a '}' before '{' (e.g. a malformed "}foo{..."), which
+	// used to panic with slice bounds [open+1:closeIdx].
+	closeRel := strings.IndexByte(line[open+1:], '}')
+	if closeRel < 0 {
 		return "", "", 0, false
 	}
+	closeIdx := open + 1 + closeRel
 	labels = line[open+1 : closeIdx]
 	fields := strings.Fields(strings.TrimSpace(line[closeIdx+1:]))
 	if len(fields) < 1 {
