@@ -727,7 +727,8 @@ function kpiCount(v) {
 function kpiClustersNode(a) {
   const frag = document.createDocumentFragment();
   const clusters = Array.isArray(a.clusters) ? a.clusters : [];
-  const anomaly = a.status ? a.status === 'anomaly' : true;
+  const hasStatus = a.status != null;
+  const anomaly = hasStatus ? a.status === 'anomaly' : true;
   if (!clusters.length) {
     frag.appendChild(document.createTextNode('—'));
     return frag;
@@ -740,9 +741,14 @@ function kpiClustersNode(a) {
       if (pi) frag.appendChild(document.createTextNode(','));
       const span = document.createElement('span');
       span.textContent = kpiNum(p.value, 2);
-      if (anomaly && p.device === a.device) {
-        span.style.color = 'var(--red)';
-        span.style.fontWeight = '600';
+      if (p.device === a.device) {
+        if (anomaly) {
+          span.style.color = 'var(--red)';
+          span.style.fontWeight = '600';
+        } else if (hasStatus) {
+          span.style.color = 'var(--primary)';
+          span.style.fontWeight = '600';
+        }
       }
       frag.appendChild(span);
     });
