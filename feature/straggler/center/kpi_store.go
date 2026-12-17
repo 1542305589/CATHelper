@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,6 +150,13 @@ func newKPIStore(path string, logf func(format string, args ...any)) (*kpiStore,
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_vllm_metrics_business_ts
 			ON vllm_metrics_samples(business, ts)`,
+		`CREATE TABLE IF NOT EXISTS kpi_debug_detail (
+			business TEXT NOT NULL,
+			node TEXT NOT NULL,
+			ts INTEGER NOT NULL,
+			details TEXT NOT NULL,
+			PRIMARY KEY (business, node, ts)
+		)`,
 		`CREATE TABLE IF NOT EXISTS kpi_detect_run (
 			business TEXT NOT NULL,
 			node TEXT NOT NULL,
@@ -575,6 +583,9 @@ func (s *kpiStore) DeleteBusiness(business string) error {
 	if _, err := tx.Exec(`DELETE FROM kpi_anomaly WHERE business = ?`, business); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(`DELETE FROM kpi_debug_detail WHERE business = ?`, business); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`DELETE FROM kpi_detect_run WHERE business = ?`, business); err != nil {
 		return err
 	}
@@ -791,6 +802,81 @@ type kpiAnomaly struct {
 	BaselineCount     int                 `json:"baseline_count"`
 	Clusters          [][]kpiClusterPoint `json:"clusters,omitempty"`
 	ReferenceAdmitted bool                `json:"-"`
+}
+
+// kpiDebugRow is one device×metric row for the console debug table. It is
+// stored per node/ts as a JSON array so normal (non-anomalous) devices remain
+// visible without bloating kpi_anomaly.
+type kpiDebugRow struct {
+	Ts            int64               `json:"ts"`
+	Node          string              `json:"node"`
+	Device        int                 `json:"device"`
+	Metric        string              `json:"metric"`
+	Kind          string              `json:"kind"`
+	Value         float64             `json:"value"`
+	Center        float64             `json:"center"`
+	Ratio         float64             `json:"ratio"`
+	BaselineCount int                 `json:"baseline_count"`
+	BandLow       float64             `json:"band_low"`
+	BandHigh      float64             `json:"band_high"`
+	Status        string              `json:"status"` // anomaly / ok / missing / skipped
+	Clusters      [][]kpiClusterPoint `json:"clusters,omitempty"`
+}
+
+// InsertDebugDetails stores one node's full device×metric detail snapshot.
+func (s *kpiStore) InsertDebugDetails(business, node string, ts int64, rows []kpiDebugRow) error {
+	if s == nil || s.db == nil || len(rows) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(rows)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = s.db.Exec(`INSERT OR REPLACE INTO kpi_debug_detail
+		(business, node, ts, details) VALUES (?, ?, ?, ?)`, business, node, ts, string(raw))
+	return err
+}
+
+// DebugDetails returns all node/device/metric rows for one business detection ts.
+func (s *kpiStore) DebugDetails(business string, ts int64) ([]kpiDebugRow, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("kpi store disabled")
+	}
+	rows, err := s.db.Query(`SELECT details FROM kpi_debug_detail
+		WHERE business = ? AND ts = ? ORDER BY node`, business, ts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []kpiDebugRow
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var list []kpiDebugRow
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), &list); err != nil {
+				continue
+			}
+		}
+		out = append(out, list...)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Node != out[j].Node {
+			return out[i].Node < out[j].Node
+		}
+		if out[i].Device != out[j].Device {
+			return out[i].Device < out[j].Device
+		}
+		return out[i].Metric < out[j].Metric
+	})
+	return out, nil
 }
 
 // kpiSeriesRow is one downsampled (1-minute) chart point.
@@ -1234,8 +1320,9 @@ func (s *kpiStore) PruneKPI(sampleRetention, anomalyRetention time.Duration) (in
 	}
 	var deleted int64
 	for table, cutoff := range map[string]int64{
-		"kpi_samples": sampleCutoff,
-		"kpi_anomaly": anomalyCutoff,
+		"kpi_samples":      sampleCutoff,
+		"kpi_anomaly":      anomalyCutoff,
+		"kpi_debug_detail": anomalyCutoff,
 	} {
 		res, err := tx.Exec(`DELETE FROM `+table+` WHERE ts < ?`, cutoff)
 		if err != nil {

@@ -257,10 +257,16 @@
       </div>
       <div class="tab-body" id="detailBody"><pre id="detail">请选择上方历史周期查看详情。</pre></div>
       <div id="kpiDetailWrap" style="display:none;">
+        <div style="padding:8px 10px;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+            <input type="checkbox" id="kpiDebug" onchange="loadKPIDetail(selectedKPIts)">
+            Debug：显示全部设备 / 指标（包含未判为异常的项）
+          </label>
+        </div>
         <div style="overflow:auto; max-height:36vh;">
           <table>
-            <!-- KPI detail table mirrors the actual space-only major-band detector: nearest baseline = closest baseline cluster center, ratio = value/nearest baseline, band = 0.7*nearest baseline ~ 1.3*nearest baseline, baseline_count = number of major baselines. Legacy median/MAD/z columns are not produced by the detector and are intentionally omitted. -->
-            <thead><tr><th>时间</th><th>node</th><th>device</th><th>metric</th><th>维度</th><th>value</th><th>最近基线</th><th>比值</th><th>基线数</th><th>判定区间</th><th>分簇情况</th></tr></thead>
+            <!-- KPI detail table mirrors the actual space-only major-band detector: nearest baseline = closest baseline cluster center, ratio = value/nearest baseline, band = low*nearest baseline ~ high*nearest baseline, baseline_count = number of major baselines. Legacy median/MAD/z columns are not produced by the detector and are intentionally omitted. -->
+            <thead><tr><th>时间</th><th>node</th><th>device</th><th>metric</th><th>状态</th><th>维度</th><th>value</th><th>最近基线</th><th>比值</th><th>基线数</th><th>判定区间</th><th>分簇情况</th></tr></thead>
             <tbody id="kpiDetailBody"></tbody>
           </table>
         </div>
@@ -653,7 +659,8 @@ async function loadKPIDetail(ts) {
     return null;
   });
   try {
-    const d = await getJSON('/center/business/' + encodeURIComponent(BIZ) + '/console/kpi?ts=' + encodeURIComponent(ts) + '&limit=200');
+    const dbg = ($('kpiDebug') && $('kpiDebug').checked) ? '&debug=1' : '';
+    const d = await getJSON('/center/business/' + encodeURIComponent(BIZ) + '/console/kpi?ts=' + encodeURIComponent(ts) + '&limit=200' + dbg);
     if (seq !== kpiLoadSeq) return;
     renderKPIDetail(d, ts);
   } catch(e) {
@@ -703,9 +710,15 @@ function kpiNum(v, digits) {
 // The detector only uses the space-dimension major-band rule: a device is
 // anomalous when value/center falls outside [0.7, 1.3]. Show that accepted
 // band instead of the legacy median/MAD/z columns.
-function kpiBand(center) {
+function kpiBand(center, low, high) {
   if (center == null || isNaN(center)) return '—';
-  return kpiNum(center * 0.7, 2) + ' ~ ' + kpiNum(center * 1.3, 2);
+  low = low != null ? low : 0.7;
+  high = high != null ? high : 1.3;
+  return kpiNum(center * low, 2) + ' ~ ' + kpiNum(center * high, 2);
+}
+
+function kpiStatusText(s) {
+  return {anomaly: '异常', ok: '正常', missing: '缺失', skipped: '未检测'}[s] || s || '—';
 }
 
 function kpiCount(v) {
@@ -716,6 +729,7 @@ function kpiCount(v) {
 function kpiClustersNode(a) {
   const frag = document.createDocumentFragment();
   const clusters = Array.isArray(a.clusters) ? a.clusters : [];
+  const anomaly = a.status ? a.status === 'anomaly' : true;
   if (!clusters.length) {
     frag.appendChild(document.createTextNode('—'));
     return frag;
@@ -728,7 +742,7 @@ function kpiClustersNode(a) {
       if (pi) frag.appendChild(document.createTextNode(','));
       const span = document.createElement('span');
       span.textContent = kpiNum(p.value, 2);
-      if (p.device === a.device) {
+      if (anomaly && p.device === a.device) {
         span.style.color = 'var(--red)';
         span.style.fontWeight = '600';
       }
@@ -741,22 +755,28 @@ function kpiClustersNode(a) {
 }
 
 function renderKPIDetail(d, ts) {
-  const anomalies = d.anomalies || [];
+  const debugOn = !!($('kpiDebug') && $('kpiDebug').checked);
+  const anomalies = debugOn ? (d.debug || []) : (d.anomalies || []);
+  const bandLow = d.band_low != null ? d.band_low : 0.7;
+  const bandHigh = d.band_high != null ? d.band_high : 1.3;
   const tb = $('kpiDetailBody');
   tb.innerHTML = '';
   anomalies.forEach(a => {
     const tr = document.createElement('tr');
+    const status = a.status || (debugOn ? 'ok' : 'anomaly');
+    const unavailable = status === 'missing' || status === 'skipped';
     const cells = [
       timeFmt(a.ts * 1000),
       a.node,
       String(a.device),
       a.metric,
-      a.kind === 'space' ? '空间' : a.kind,
-      kpiNum(a.value, 2),
-      kpiNum(a.center, 2),
-      kpiNum(a.ratio, 3),
+      kpiStatusText(status),
+      a.kind === 'space' ? '空间' : (a.kind || '—'),
+      unavailable ? '—' : kpiNum(a.value, 2),
+      unavailable ? '—' : kpiNum(a.center, 2),
+      unavailable ? '—' : kpiNum(a.ratio, 3),
       kpiCount(a.baseline_count),
-      a.kind === 'space' ? kpiBand(a.center) : '—',
+      a.kind === 'space' && !unavailable && a.center > 0 ? kpiBand(a.center, a.band_low != null ? a.band_low : bandLow, a.band_high != null ? a.band_high : bandHigh) : '—',
     ];
     cells.forEach(v => {
       const td = document.createElement('td');
@@ -769,6 +789,7 @@ function renderKPIDetail(d, ts) {
     tb.appendChild(tr);
   });
   $('kpiDetailEmpty').style.display = anomalies.length ? 'none' : 'block';
+  $('kpiDetailEmpty').textContent = debugOn ? '该轮无 KPI debug 明细' : '该轮 KPI 检测无异常';
 }
 
 let kpiMetricMode = 'aicore_util';

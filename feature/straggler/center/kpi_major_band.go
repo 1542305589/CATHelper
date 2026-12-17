@@ -1,6 +1,7 @@
 package center
 
 import (
+	"math"
 	"sort"
 
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/clustering"
@@ -105,4 +106,23 @@ func DetectMajorBandDetailed(values map[int]float64, low, high float64, k int) (
 		})
 	}
 	return baselines, anomalies, clusters
+}
+
+// nearestKPIBaseline mirrors clustering's nearest-baseline selection (ratio
+// distance |value/center-1|) for debug rows of non-anomalous devices.
+func nearestKPIBaseline(value float64, baselines []float64) (center, ratio float64) {
+	bestDist := math.Inf(1)
+	for _, c := range baselines {
+		if c <= 0 {
+			continue
+		}
+		if dist := math.Abs(value/c - 1); dist < bestDist {
+			bestDist = dist
+			center = c
+		}
+	}
+	if center <= 0 {
+		return 0, 0
+	}
+	return center, value / center
 }

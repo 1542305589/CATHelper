@@ -258,27 +258,53 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ba
 		} else if refCount < kpiMinReferencePoints {
 			referenceInvalid = true
 		}
-		if len(current) >= kpiSpaceMinDevices {
-			for _, spec := range kpiMetricSpecs {
-				values := make(map[int]float64)
-				for device, metrics := range current {
-					if value, ok := metrics[spec.name]; ok {
-						values[device] = value
-					}
-				}
-				if len(values) < kpiSpaceMinDevices {
-					continue
-				}
-				_, bandAnomalies, clusters := DetectMajorBandDetailed(values, bandLow, bandHigh, kmeansK)
-				for _, a := range bandAnomalies {
-					anomalies = append(anomalies, kpiAnomaly{
-						Business: business, Node: node, Device: a.Device, Ts: now,
-						Metric: spec.name, Kind: "space", Value: a.Value,
-						Median: a.Center, Center: a.Center, Ratio: a.Ratio,
-						BaselineCount: a.BaselineCount, Clusters: clusters,
-					})
+		var debugRows []kpiDebugRow
+		for _, spec := range kpiMetricSpecs {
+			values := make(map[int]float64)
+			for device, metrics := range current {
+				if value, ok := metrics[spec.name]; ok {
+					values[device] = value
 				}
 			}
+			baselines, bandAnomalies, clusters := DetectMajorBandDetailed(values, bandLow, bandHigh, kmeansK)
+			anomalyByDevice := make(map[int]bool, len(bandAnomalies))
+			for _, a := range bandAnomalies {
+				anomalyByDevice[a.Device] = true
+				anomalies = append(anomalies, kpiAnomaly{
+					Business: business, Node: node, Device: a.Device, Ts: now,
+					Metric: spec.name, Kind: "space", Value: a.Value,
+					Median: a.Center, Center: a.Center, Ratio: a.Ratio,
+					BaselineCount: a.BaselineCount, Clusters: clusters,
+				})
+			}
+			for device, metrics := range current {
+				row := kpiDebugRow{
+					Ts: now, Node: node, Device: device, Metric: spec.name, Kind: "space",
+					BandLow: bandLow, BandHigh: bandHigh, Clusters: clusters,
+				}
+				value, has := metrics[spec.name]
+				if !has {
+					row.Status = "missing"
+					debugRows = append(debugRows, row)
+					continue
+				}
+				row.Value = value
+				if len(values) < kpiSpaceMinDevices || len(baselines) == 0 {
+					row.Status = "skipped"
+					debugRows = append(debugRows, row)
+					continue
+				}
+				row.Center, row.Ratio = nearestKPIBaseline(value, baselines)
+				row.BaselineCount = len(baselines)
+				row.Status = "ok"
+				if anomalyByDevice[device] {
+					row.Status = "anomaly"
+				}
+				debugRows = append(debugRows, row)
+			}
+		}
+		if err := d.store.InsertDebugDetails(business, node, now, debugRows); err != nil {
+			d.logf("KPI debug detail %s/%s: %v", business, node, err)
 		}
 
 		if len(anomalies) > 0 && refAdmitRatio > 0 {

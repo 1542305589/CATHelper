@@ -243,6 +243,34 @@ func TestKPIConsoleEndpoint(t *testing.T) {
 	}
 }
 
+func TestKPIConsoleDebugEndpoint(t *testing.T) {
+	c := newKPITestCenter(t)
+	if err := c.kpi.InsertDetectRun(kpiDetectRun{
+		Business: "biz", Node: "node-a", Ts: 100, Devices: 4, Anomalies: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.InsertDebugDetails("biz", "node-a", 100, []kpiDebugRow{{
+		Ts: 100, Node: "node-a", Device: 0, Metric: "power", Kind: "space",
+		Value: 100, Center: 100, Ratio: 1, BaselineCount: 1, BandLow: 0.7, BandHigh: 1.3, Status: "ok",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	rr := serveCenter(c, http.MethodGet, "/center/business/biz/console/kpi?ts=100&debug=1", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("console debug status = %d, body=%s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Debug []kpiDebugRow `json:"debug"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Debug) != 1 || resp.Debug[0].Status != "ok" || resp.Debug[0].Value != 100 {
+		t.Fatalf("debug rows = %+v", resp.Debug)
+	}
+}
+
 func TestBusinessKPIIntervalAPI(t *testing.T) {
 	c := newKPITestCenter(t)
 	rr := serveCenter(c, http.MethodPost, "/center/business/biz/kpi_interval", `{"interval_sec":5}`, nil)

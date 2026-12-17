@@ -236,12 +236,14 @@ func (c *Center) handleBusinessConsoleKPI(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var anomalies []kpiAnomaly
+	var ts int64
 	if raw := strings.TrimSpace(r.URL.Query().Get("ts")); raw != "" {
-		ts, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || ts <= 0 {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v <= 0 {
 			http.Error(w, "invalid ts", http.StatusBadRequest)
 			return
 		}
+		ts = v
 		anomalies, err = c.kpi.AnomaliesAt(name, ts)
 	} else {
 		anomalies, err = c.kpi.RecentAnomalies(name, limit)
@@ -250,7 +252,30 @@ func (c *Center) handleBusinessConsoleKPI(w http.ResponseWriter, r *http.Request
 		http.Error(w, "query kpi anomalies: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]any{"business": name, "runs": runs, "anomalies": anomalies})
+	debug := r.URL.Query().Get("debug") == "1" || r.URL.Query().Get("debug") == "true"
+	var debugRows []kpiDebugRow
+	if debug {
+		if ts == 0 && len(runs) > 0 {
+			ts = runs[0].Ts
+		}
+		if ts > 0 {
+			debugRows, err = c.kpi.DebugDetails(name, ts)
+			if err != nil {
+				http.Error(w, "query kpi debug details: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+	}
+	bandLow, bandHigh := DefaultKPIBandLow, DefaultKPIBandHigh
+	c.mu.Lock()
+	if b := c.biz[name]; b != nil {
+		bandLow, bandHigh = b.NormalizedKPIBand()
+	}
+	c.mu.Unlock()
+	writeJSON(w, map[string]any{
+		"business": name, "runs": runs, "anomalies": anomalies, "debug": debugRows,
+		"band_low": bandLow, "band_high": bandHigh,
+	})
 }
 
 // handleBusinessKPIInterval updates one business's KPI detection period. This is

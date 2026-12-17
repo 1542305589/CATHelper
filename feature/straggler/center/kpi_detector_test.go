@@ -2,6 +2,7 @@ package center
 
 import (
 	"math"
+	"strconv"
 	"testing"
 )
 
@@ -64,6 +65,52 @@ func TestKPIDetectorSpaceAnomaly(t *testing.T) {
 	}
 	if center != 100 || ratio != 10 {
 		t.Fatalf("space anomaly center/ratio = (%v, %v), want (100, 10)", center, ratio)
+	}
+}
+
+func TestKPIDetectorDebugDetailsIncludesNormalAndMissing(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	now := int64(1000)
+	samples := []kpiSample{{
+		Ts: now - 5,
+		Vals: map[string]map[string]float64{
+			"0": {"power": 100, "aicore_freq": 1800},
+			"1": {"power": 100, "aicore_freq": 1800},
+			"2": {"power": 100, "aicore_freq": 1800},
+			"3": {"power": 1000, "aicore_freq": 1800},
+		},
+	}}
+	if _, err := c.kpi.Insert("biz", "d1", "node-a", samples); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
+		t.Fatalf("runForBusiness: %v", err)
+	}
+	var ts int64
+	if err := c.kpi.db.QueryRow(`SELECT ts FROM kpi_detect_run WHERE business='biz' ORDER BY ts DESC LIMIT 1`).Scan(&ts); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.kpi.DebugDetails("biz", ts)
+	if err != nil {
+		t.Fatalf("DebugDetails: %v", err)
+	}
+	if len(rows) != 12 {
+		t.Fatalf("debug rows = %d, want 12 (4 devices x 3 metrics)", len(rows))
+	}
+	byKey := map[string]kpiDebugRow{}
+	for _, row := range rows {
+		byKey[row.Node+"|"+strconv.Itoa(row.Device)+"|"+row.Metric] = row
+	}
+	if got := byKey["node-a|0|power"]; got.Status != "ok" || got.Center != 100 || got.Ratio != 1 {
+		t.Fatalf("normal power row = %+v, want ok center=100 ratio=1", got)
+	}
+	if got := byKey["node-a|3|power"]; got.Status != "anomaly" || got.Center != 100 || got.Ratio != 10 {
+		t.Fatalf("anomaly power row = %+v, want anomaly center=100 ratio=10", got)
+	}
+	if got := byKey["node-a|0|aicore_util"]; got.Status != "missing" {
+		t.Fatalf("missing util row = %+v, want missing", got)
 	}
 }
 
