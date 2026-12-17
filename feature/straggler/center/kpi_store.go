@@ -819,6 +819,7 @@ type kpiDebugRow struct {
 	BandLow       float64             `json:"band_low"`
 	BandHigh      float64             `json:"band_high"`
 	Status        string              `json:"status"` // anomaly / ok / missing / skipped
+	LoadState     string              `json:"load_state,omitempty"`
 	Clusters      [][]kpiClusterPoint `json:"clusters,omitempty"`
 }
 

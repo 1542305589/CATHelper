@@ -448,6 +448,22 @@ func TestKPIDetectorTwoLevelRequiresAllL2Active(t *testing.T) {
 			if len(rows) != 27 { // 3 L2 sub-runs × 3 devices × 3 metrics
 				t.Fatalf("debug rows = %d, want 27", len(rows))
 			}
+			stateToLoad := map[string]string{
+				"active":                  "active",
+				"not_active":              "not_active",
+				"unknown":                 "unknown",
+				"running_drops_in_window": "not_active",
+			}
+			wantLoadByTs := map[int64]string{
+				base + 10: stateToLoad[tc.states[0]],
+				base + 20: stateToLoad[tc.states[1]],
+				base + 30: stateToLoad[tc.states[2]],
+			}
+			for _, row := range rows {
+				if row.LoadState != wantLoadByTs[row.Ts] {
+					t.Fatalf("debug row ts=%d load_state = %q, want %q", row.Ts, row.LoadState, wantLoadByTs[row.Ts])
+				}
+			}
 			anomalyRows := 0
 			for _, row := range rows {
 				if row.Device == 0 && row.Metric == "power" {

@@ -255,13 +255,13 @@
       </div>
       <div id="kpiHistWrap" style="display:none; overflow:auto; max-height:36vh;">
         <table>
-          <thead><tr><th>检测时间</th><th>node</th><th>devices</th><th>anomalies</th><th>flagged</th><th>reference</th><th>load</th></tr></thead>
+          <thead><tr><th>检测时间</th><th>node</th><th>devices</th><th>anomalies</th><th>flagged</th><th>load</th></tr></thead>
           <tbody id="kpiHistBody"></tbody>
         </table>
         <div id="kpiHistEmpty" class="empty">加载中…</div>
       </div>
       <div id="kpiHistHint" class="muted" style="display:none; padding:6px 10px;">
-        reference = 近 48h 参考窗口点数不足（不影响空间维度检测）；load = active / not_active / unknown
+        load = active / not_active / unknown
       </div>
     </div>
 
@@ -277,7 +277,7 @@
         <div style="overflow:auto; max-height:36vh;">
           <table>
             <!-- KPI detail table mirrors the actual space-only major-band detector: nearest baseline = closest baseline cluster center, ratio = value/nearest baseline, band = low*nearest baseline ~ high*nearest baseline, baseline_count = number of major baselines. Legacy median/MAD/z columns are not produced by the detector and are intentionally omitted. -->
-            <thead><tr><th>时间</th><th>node</th><th>device</th><th>metric</th><th>状态</th><th>维度</th><th>value</th><th>最近基线</th><th>比值</th><th>基线数</th><th>判定区间</th><th>分簇情况</th></tr></thead>
+            <thead><tr><th>时间</th><th>node</th><th>device</th><th>metric</th><th>状态</th><th>load</th><th>维度</th><th>value</th><th>最近基线</th><th>比值</th><th>基线数</th><th>判定区间</th><th>分簇情况</th></tr></thead>
             <tbody id="kpiDetailBody"></tbody>
           </table>
         </div>
@@ -613,7 +613,6 @@ function renderKPIHistory(runs) {
       String(r.devices),
       String(r.anomalies),
       String(r.flagged),
-      r.reference_invalid ? 'insufficient' : 'ok',
       loadStateLabel(r.load_state),
     ];
     cells.forEach(v => {
@@ -799,6 +798,7 @@ function renderKPIDetail(d, ts) {
       String(a.device),
       a.metric,
       kpiStatusText(status),
+      a.load_state ? loadStateLabel(a.load_state) : '—',
       a.kind === 'space' ? '空间' : (a.kind || '—'),
       unavailable ? '—' : kpiNum(a.value, 2),
       unavailable ? '—' : kpiNum(a.center, 2),

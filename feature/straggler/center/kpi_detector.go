@@ -401,7 +401,8 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 			for device, metrics := range current {
 				row := kpiDebugRow{
 					Ts: l2End, Node: node, Device: device, Metric: spec.name, Kind: "space",
-					BandLow: bandLow, BandHigh: bandHigh, Clusters: clusters,
+					BandLow: bandLow, BandHigh: bandHigh, LoadState: nodeLoadState,
+					Clusters: clusters,
 				}
 				value, has := metrics[spec.name]
 				if !has {
