@@ -61,7 +61,7 @@ type Business struct {
 	KPIDetectIntervalSec   int64             `json:"kpi_interval_sec,omitempty"`          // KPI detection period (independent of profiler)
 	KPIBandLow             float64           `json:"kpi_band_low,omitempty"`              // normal-band lower bound (default 0.7)
 	KPIBandHigh            float64           `json:"kpi_band_high,omitempty"`             // normal-band upper bound (default 1.3)
-	KPIKMeansK             int               `json:"kpi_kmeans_k,omitempty"`              // 0 = elbow auto, 1..10 = manual K
+	KPIKMeansK             int               `json:"kpi_kmeans_k,omitempty"`              // 0 = elbow auto, 2 = explicit K=2 cluster-size rule
 	Iterations             int               `json:"iterations,omitempty"`                // center trigger iterations, sent with every /daemon/trigger
 	LastReportTimeoutSec   int               `json:"last_report_timeout_sec,omitempty"`   // last auto report timeout (restart fallback)
 	KPINSigma              KPINSigma         `json:"kpi_nsigma,omitempty"`                // per-metric KPI n-sigma thresholds
@@ -113,12 +113,12 @@ func (b *Business) NormalizedKPIBand() (low, high float64) {
 	return low, high
 }
 
-// NormalizedKPIKMeansK returns 0 (elbow auto) or a manual K in [1, 10].
+// NormalizedKPIKMeansK returns 0 (elbow auto) or 2 (explicit K=2 rule).
 func (b *Business) NormalizedKPIKMeansK() int {
-	if b.KPIKMeansK < 0 || b.KPIKMeansK > 10 {
-		return 0
+	if b.KPIKMeansK == 2 {
+		return 2
 	}
-	return b.KPIKMeansK
+	return 0
 }
 
 // DefaultKPIReferenceAdmitRatio is the default probability that an anomalous

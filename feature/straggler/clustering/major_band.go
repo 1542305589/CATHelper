@@ -73,22 +73,16 @@ func DetectMajorBandDetailed(values []float64, low, high float64, k int) ([]floa
 	}
 
 	z := zscore(vals)
+	if k == 2 {
+		return detectMajorBandK2(vals, idx, z)
+	}
 	if k <= 0 {
 		k = elbowK(z)
 	} else if k > len(vals) {
 		k = len(vals)
 	}
 	clusterIdx := kmeans(z, k)
-	clusters := make([][]MajorBandPoint, 0, len(clusterIdx))
-	for _, cl := range clusterIdx {
-		pts := make([]MajorBandPoint, 0, len(cl))
-		for _, li := range cl {
-			pts = append(pts, MajorBandPoint{Index: idx[li], Value: vals[li]})
-		}
-		if len(pts) > 0 {
-			clusters = append(clusters, pts)
-		}
-	}
+	clusters := buildMajorBandClusters(idx, vals, clusterIdx)
 
 	maxSize := 0
 	centers := make([]float64, len(clusterIdx))
@@ -136,6 +130,66 @@ func DetectMajorBandDetailed(values []float64, low, high float64, k int) ([]floa
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
 	return baselines, out, clusters
+}
+
+func buildMajorBandClusters(idx []int, vals []float64, clusterIdx [][]int) [][]MajorBandPoint {
+	clusters := make([][]MajorBandPoint, 0, len(clusterIdx))
+	for _, cl := range clusterIdx {
+		pts := make([]MajorBandPoint, 0, len(cl))
+		for _, li := range cl {
+			pts = append(pts, MajorBandPoint{Index: idx[li], Value: vals[li]})
+		}
+		if len(pts) > 0 {
+			clusters = append(clusters, pts)
+		}
+	}
+	return clusters
+}
+
+// detectMajorBandK2 is the explicit K=2 mode: cluster sizes decide the
+// anomaly. If kmeans only yields one cluster (e.g. all values identical), no
+// anomaly. With two clusters, the smaller cluster is entirely anomalous only
+// when the larger/smaller size ratio is at least 2; major-band is not applied.
+func detectMajorBandK2(vals []float64, idx []int, z []float64) ([]float64, []MajorBandResult, [][]MajorBandPoint) {
+	clusterIdx := kmeans(z, 2)
+	clusters := buildMajorBandClusters(idx, vals, clusterIdx)
+	nonempty := make([][]int, 0, len(clusterIdx))
+	for _, cl := range clusterIdx {
+		if len(cl) > 0 {
+			nonempty = append(nonempty, cl)
+		}
+	}
+	if len(nonempty) == 0 {
+		return nil, nil, clusters
+	}
+	if len(nonempty) == 1 {
+		center := clusterMean(nonempty[0], vals)
+		return []float64{center}, nil, clusters
+	}
+	large, small := nonempty[0], nonempty[1]
+	if len(large) < len(small) {
+		large, small = small, large
+	}
+	if len(large) >= 2*len(small) {
+		base := clusterMean(large, vals)
+		out := make([]MajorBandResult, 0, len(small))
+		for _, li := range small {
+			out = append(out, MajorBandResult{
+				Index:  idx[li],
+				Value:  vals[li],
+				Center: base,
+				Ratio:  vals[li] / base,
+			})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Index < out[j].Index })
+		return []float64{base}, out, clusters
+	}
+	centers := []float64{
+		clusterMean(nonempty[0], vals),
+		clusterMean(nonempty[1], vals),
+	}
+	sort.Float64s(centers)
+	return centers, nil, clusters
 }
 
 // nearestBaseline selects the baseline center with the smallest ratio distance

@@ -35,13 +35,21 @@ func TestDetectMajorBandDetailedClusters(t *testing.T) {
 	}
 }
 
-func TestDetectMajorBandWithManualK(t *testing.T) {
-	values := bandValues(100, 100, 100, 100, 100, 135)
-	if _, anomalies := DetectMajorBandWithK(values, 0.7, 1.3, 1); len(anomalies) != 0 {
-		t.Fatalf("k=1 should use one overall baseline and leave 135 inside: %+v", anomalies)
+func TestDetectMajorBandK2ClusterSizeRule(t *testing.T) {
+	// All values identical: kmeans cannot create a second cluster -> no anomaly.
+	identical := bandValues(1800, 1800, 1800, 1800)
+	if _, anomalies := DetectMajorBandWithK(identical, 0.7, 1.3, 2); len(anomalies) != 0 {
+		t.Fatalf("identical k=2 should have no anomalies: %+v", anomalies)
 	}
-	if _, anomalies := DetectMajorBandWithK(values, 0.7, 1.3, 2); len(anomalies) != 1 {
-		t.Fatalf("k=2 should split 135 out as anomalous: %+v", anomalies)
+	// 5 vs 1: n1/n2 = 5 >= 2 -> entire smaller cluster is anomalous.
+	skewed := bandValues(100, 100, 100, 100, 100, 135)
+	if _, anomalies := DetectMajorBandWithK(skewed, 0.7, 1.3, 2); len(anomalies) != 1 || anomalies[0].Value != 135 {
+		t.Fatalf("5:1 k=2 should flag 135: %+v", anomalies)
+	}
+	// 4 vs 3: n1/n2 < 2 -> no anomaly even though 135 is outside the old band.
+	balanced := bandValues(100, 100, 100, 100, 135, 135, 135)
+	if _, anomalies := DetectMajorBandWithK(balanced, 0.7, 1.3, 2); len(anomalies) != 0 {
+		t.Fatalf("4:3 k=2 should have no anomalies: %+v", anomalies)
 	}
 }
 

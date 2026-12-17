@@ -267,14 +267,16 @@ func (c *Center) handleBusinessConsoleKPI(w http.ResponseWriter, r *http.Request
 		}
 	}
 	bandLow, bandHigh := DefaultKPIBandLow, DefaultKPIBandHigh
+	kmeansK := 0
 	c.mu.Lock()
 	if b := c.biz[name]; b != nil {
 		bandLow, bandHigh = b.NormalizedKPIBand()
+		kmeansK = b.NormalizedKPIKMeansK()
 	}
 	c.mu.Unlock()
 	writeJSON(w, map[string]any{
 		"business": name, "runs": runs, "anomalies": anomalies, "debug": debugRows,
-		"band_low": bandLow, "band_high": bandHigh,
+		"band_low": bandLow, "band_high": bandHigh, "kpi_kmeans_k": kmeansK,
 	})
 }
 
@@ -323,8 +325,8 @@ func (c *Center) handleBusinessKPIBand(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "band must satisfy 0 < low < 1 < high <= 10", http.StatusBadRequest)
 		return
 	}
-	if req.K != nil && (*req.K < 0 || *req.K > 10) {
-		http.Error(w, "k must be 0 (elbow auto) or 1..10", http.StatusBadRequest)
+	if req.K != nil && *req.K != 0 && *req.K != 2 {
+		http.Error(w, "k must be 0 (elbow auto) or 2", http.StatusBadRequest)
 		return
 	}
 	c.mu.Lock()
