@@ -296,10 +296,24 @@ func TestKPIDetectorTwoLevelPartialSubRunDoesNotReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(rows) != 27 { // 3 L2 sub-runs × 3 devices × 3 metrics
+		t.Fatalf("debug rows = %d, want 27", len(rows))
+	}
+	device0PowerAnomalies, device0PowerOK := 0, 0
 	for _, row := range rows {
-		if row.Device == 0 && row.Metric == "power" && row.Status != "ok" {
-			t.Fatalf("debug row = %+v, want ok because not all L2 sub-runs were anomalous", row)
+		if row.Device == 0 && row.Metric == "power" {
+			switch row.Status {
+			case "anomaly":
+				device0PowerAnomalies++
+			case "ok":
+				device0PowerOK++
+			default:
+				t.Fatalf("unexpected debug status = %q", row.Status)
+			}
 		}
+	}
+	if device0PowerAnomalies != 2 || device0PowerOK != 1 {
+		t.Fatalf("L2 debug statuses anomaly/ok = %d/%d, want 2/1", device0PowerAnomalies, device0PowerOK)
 	}
 }
 
@@ -408,16 +422,20 @@ func TestKPIDetectorTwoLevelRequiresAllL2Active(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if len(rows) != 27 { // 3 L2 sub-runs × 3 devices × 3 metrics
+				t.Fatalf("debug rows = %d, want 27", len(rows))
+			}
+			anomalyRows := 0
 			for _, row := range rows {
 				if row.Device == 0 && row.Metric == "power" {
-					wantStatus := "ok"
-					if tc.wantAnomalies > 0 {
-						wantStatus = "anomaly"
+					if row.Status != "anomaly" {
+						t.Fatalf("raw L2 debug status = %q, want anomaly", row.Status)
 					}
-					if row.Status != wantStatus {
-						t.Fatalf("debug status = %q, want %q", row.Status, wantStatus)
-					}
+					anomalyRows++
 				}
+			}
+			if anomalyRows != 3 {
+				t.Fatalf("L2 anomaly debug rows = %d, want 3", anomalyRows)
 			}
 		})
 	}

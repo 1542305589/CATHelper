@@ -243,6 +243,56 @@ func TestKPIConsoleEndpoint(t *testing.T) {
 	}
 }
 
+func TestKPIConsoleEndpointReturnsL2DetailAnomalies(t *testing.T) {
+	c := newKPITestCenter(t)
+	if err := c.kpi.InsertDetectRun(kpiDetectRun{
+		Business: "biz", Node: "node-a", Ts: 100, Devices: 1, Anomalies: 0,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.InsertDebugDetails("biz", "node-a", 100, []kpiDebugRow{
+		{Ts: 90, Node: "node-a", Device: 0, Metric: "power", Kind: "space", Value: 100, Status: "ok"},
+		{Ts: 91, Node: "node-a", Device: 0, Metric: "power", Kind: "space", Value: 1000, Center: 100, Ratio: 10, Status: "anomaly"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rr := serveCenter(c, http.MethodGet, "/center/business/biz/console/kpi?ts=100", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("console kpi status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Anomalies   []kpiAnomaly  `json:"anomalies"`
+		L2Anomalies []kpiDebugRow `json:"l2_anomalies"`
+		Debug       []kpiDebugRow `json:"debug"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Anomalies) != 0 {
+		t.Fatalf("final L1 anomalies = %d, want 0", len(resp.Anomalies))
+	}
+	if len(resp.L2Anomalies) != 1 || resp.L2Anomalies[0].Ts != 91 || resp.L2Anomalies[0].Status != "anomaly" {
+		t.Fatalf("L2 anomalies = %+v, want one anomaly at L2 ts=91", resp.L2Anomalies)
+	}
+	if len(resp.Debug) != 0 {
+		t.Fatalf("debug rows without debug=1 = %d, want 0", len(resp.Debug))
+	}
+
+	rr = serveCenter(c, http.MethodGet, "/center/business/biz/console/kpi?ts=100&debug=1", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("console debug status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var dbgResp struct {
+		Debug []kpiDebugRow `json:"debug"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &dbgResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(dbgResp.Debug) != 2 {
+		t.Fatalf("debug rows = %d, want 2", len(dbgResp.Debug))
+	}
+}
+
 func TestKPIConsoleDebugEndpoint(t *testing.T) {
 	c := newKPITestCenter(t)
 	if err := c.kpi.InsertDetectRun(kpiDetectRun{

@@ -254,16 +254,28 @@ func (c *Center) handleBusinessConsoleKPI(w http.ResponseWriter, r *http.Request
 	}
 	debug := r.URL.Query().Get("debug") == "1" || r.URL.Query().Get("debug") == "true"
 	var debugRows []kpiDebugRow
-	if debug {
-		if ts == 0 && len(runs) > 0 {
-			ts = runs[0].Ts
+	var l2Anomalies []kpiDebugRow
+	if debug && ts == 0 && len(runs) > 0 {
+		ts = runs[0].Ts
+	}
+	if ts > 0 {
+		details, err := c.kpi.DebugDetails(name, ts)
+		if err != nil {
+			http.Error(w, "query kpi debug details: "+err.Error(), http.StatusInternalServerError)
+			return
 		}
-		if ts > 0 {
-			debugRows, err = c.kpi.DebugDetails(name, ts)
-			if err != nil {
-				http.Error(w, "query kpi debug details: "+err.Error(), http.StatusInternalServerError)
-				return
+		if len(details) > 0 {
+			// Expose internal L2 anomaly rows when debug is off. A non-nil empty
+			// slice means detail exists for this L1 round but had no L2 anomaly.
+			l2Anomalies = make([]kpiDebugRow, 0)
+			for _, row := range details {
+				if row.Status == "anomaly" {
+					l2Anomalies = append(l2Anomalies, row)
+				}
 			}
+		}
+		if debug {
+			debugRows = details
 		}
 	}
 	bandLow, bandHigh := DefaultKPIBandLow, DefaultKPIBandHigh
@@ -275,7 +287,7 @@ func (c *Center) handleBusinessConsoleKPI(w http.ResponseWriter, r *http.Request
 	}
 	c.mu.Unlock()
 	writeJSON(w, map[string]any{
-		"business": name, "runs": runs, "anomalies": anomalies, "debug": debugRows,
+		"business": name, "runs": runs, "anomalies": anomalies, "l2_anomalies": l2Anomalies, "debug": debugRows,
 		"band_low": bandLow, "band_high": bandHigh, "kpi_kmeans_k": kmeansK,
 	})
 }

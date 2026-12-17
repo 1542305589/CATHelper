@@ -76,6 +76,7 @@ type kpiL1Window struct {
 type kpiL1Node struct {
 	AnomalyCount         map[string]int // device|metric -> number of active+L2-anomalous sub-runs
 	LastDebug            []kpiDebugRow  // latest sub-run's per-device/metric debug rows
+	AllDebug             []kpiDebugRow  // every L2 sub-run's debug rows, kept for L1 debug detail
 	LastDevices          int
 	LastReferenceInvalid bool
 	SubRuns              int    // number of L2 sub-runs in which this node was actually evaluated
@@ -433,6 +434,7 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 			}
 		}
 		acc.LastDebug = debugRows
+		acc.AllDebug = append(acc.AllDebug, debugRows...)
 		acc.LastDevices = len(current)
 		acc.LastReferenceInvalid = referenceInvalid
 	}
@@ -454,19 +456,17 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 		}
 		allSubRunsActive := nodeLoadState == "active" && acc.SubRuns == windowSubRuns
 
-		finalDebug := append([]kpiDebugRow(nil), acc.LastDebug...)
+		// Final L1 anomaly rows come from the last L2 sub-run, only when every
+		// sub-run was active and anomalous. Debug detail keeps every raw L2 row
+		// (including per-L2 anomalies/ok/missing/skipped).
 		anomalies := make([]kpiAnomaly, 0)
-		for i := range finalDebug {
-			row := &finalDebug[i]
-			row.Ts = l1End
+		for i := range acc.LastDebug {
+			row := &acc.LastDebug[i]
 			if row.Status != "anomaly" {
 				continue
 			}
 			key := kpiDebugKey(row.Device, row.Metric)
 			if !allSubRunsActive || acc.AnomalyCount[key] != windowSubRuns {
-				// Anomalous (or inactive) in some but not all L2 sub-runs:
-				// L1 final status is normal.
-				row.Status = "ok"
 				continue
 			}
 			anomalies = append(anomalies, kpiAnomaly{
@@ -476,6 +476,19 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 				BaselineCount: row.BaselineCount, Clusters: row.Clusters,
 			})
 		}
+		finalDebug := append([]kpiDebugRow(nil), acc.AllDebug...)
+		sort.SliceStable(finalDebug, func(i, j int) bool {
+			if finalDebug[i].Ts != finalDebug[j].Ts {
+				return finalDebug[i].Ts < finalDebug[j].Ts
+			}
+			if finalDebug[i].Node != finalDebug[j].Node {
+				return finalDebug[i].Node < finalDebug[j].Node
+			}
+			if finalDebug[i].Metric != finalDebug[j].Metric {
+				return finalDebug[i].Metric < finalDebug[j].Metric
+			}
+			return finalDebug[i].Device < finalDebug[j].Device
+		})
 		if err := d.store.InsertDebugDetails(business, node, l1End, finalDebug); err != nil {
 			d.logf("KPI debug detail %s/%s: %v", business, node, err)
 		}

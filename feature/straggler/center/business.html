@@ -239,7 +239,7 @@
         <span id="kpiRangeHint" class="muted"></span>
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
           <input type="checkbox" id="kpiDebug" onchange="loadKPIDetail(selectedKPIts)">
-          Debug：显示全部设备 / 指标
+          Debug：显示全部设备 / 指标 / L2 子检测
         </label>
       </div>
       <div id="profilerHistWrap" style="overflow:auto; max-height:36vh;">
@@ -775,7 +775,10 @@ function kpiClustersNode(a) {
 
 function renderKPIDetail(d, ts) {
   const debugOn = !!($('kpiDebug') && $('kpiDebug').checked);
-  const anomalies = debugOn ? (d.debug || []) : (d.anomalies || []);
+  const l2Anomalies = Array.isArray(d.l2_anomalies) ? d.l2_anomalies : null;
+  const anomalies = debugOn
+    ? (d.debug || [])
+    : (l2Anomalies !== null ? l2Anomalies : (d.anomalies || []));
   const bandLow = d.band_low != null ? d.band_low : 0.7;
   const bandHigh = d.band_high != null ? d.band_high : 1.3;
   const kMode = d.kpi_kmeans_k === 2 ? 2 : 0;
