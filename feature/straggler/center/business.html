@@ -228,6 +228,10 @@
         <button id="btnKPIRange" class="primary" onclick="refreshKPIRange()">查询</button>
         <button id="btnKPI24h" onclick="setKPI24h()">最近24h</button>
         <span id="kpiRangeHint" class="muted"></span>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+          <input type="checkbox" id="kpiDebug" onchange="loadKPIDetail(selectedKPIts)">
+          Debug：显示全部设备 / 指标
+        </label>
       </div>
       <div id="profilerHistWrap" style="overflow:auto; max-height:36vh;">
         <table>
@@ -257,12 +261,6 @@
       </div>
       <div class="tab-body" id="detailBody"><pre id="detail">请选择上方历史周期查看详情。</pre></div>
       <div id="kpiDetailWrap" style="display:none;">
-        <div style="padding:8px 10px;">
-          <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
-            <input type="checkbox" id="kpiDebug" onchange="loadKPIDetail(selectedKPIts)">
-            Debug：显示全部设备 / 指标（包含未判为异常的项）
-          </label>
-        </div>
         <div style="overflow:auto; max-height:36vh;">
           <table>
             <!-- KPI detail table mirrors the actual space-only major-band detector: nearest baseline = closest baseline cluster center, ratio = value/nearest baseline, band = low*nearest baseline ~ high*nearest baseline, baseline_count = number of major baselines. Legacy median/MAD/z columns are not produced by the detector and are intentionally omitted. -->
