@@ -40,7 +40,9 @@ func TestKPIDetectorSpaceAnomaly(t *testing.T) {
 	defer func() { _ = c.kpi.Close() }()
 	c.biz["biz"] = &Business{Name: "biz"}
 	now := int64(1000)
-	vals := map[string]float64{"power": 100, "aicore_freq": 1800}
+	c.kpiDet.now = func() time.Time { return time.Unix(now, 0) }
+	setKPITestLoadState(c, "biz", now, "active")
+	vals := map[string]float64{"power": 100, "aicore_util": 50, "aicore_freq": 1800}
 	samples := []kpiSample{
 		{Ts: now - 5, Vals: map[string]map[string]float64{
 			"0": vals, "1": vals, "2": vals,
@@ -74,12 +76,14 @@ func TestKPIDetectorDebugDetailsIncludesNormalAndMissing(t *testing.T) {
 	defer func() { _ = c.kpi.Close() }()
 	c.biz["biz"] = &Business{Name: "biz"}
 	now := int64(1000)
+	c.kpiDet.now = func() time.Time { return time.Unix(now, 0) }
+	setKPITestLoadState(c, "biz", now, "active")
 	samples := []kpiSample{{
 		Ts: now - 5,
 		Vals: map[string]map[string]float64{
 			"0": {"power": 100, "aicore_freq": 1800},
-			"1": {"power": 100, "aicore_freq": 1800},
-			"2": {"power": 100, "aicore_freq": 1800},
+			"1": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
+			"2": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
 			"3": {"power": 1000, "aicore_freq": 1800},
 		},
 	}}
@@ -123,6 +127,8 @@ func TestKPIDetectorSpaceOnly(t *testing.T) {
 	defer func() { _ = c.kpi.Close() }()
 	c.biz["biz"] = &Business{Name: "biz"}
 	now := int64(10000)
+	c.kpiDet.now = func() time.Time { return time.Unix(now, 0) }
+	setKPITestLoadState(c, "biz", now, "active")
 
 	ref := make([]kpiSample, 0, kpiMinReferencePoints*10)
 	for i := 0; i < kpiMinReferencePoints*10; i++ {
@@ -139,9 +145,9 @@ func TestKPIDetectorSpaceOnly(t *testing.T) {
 	if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
 		Ts: now - 5,
 		Vals: map[string]map[string]float64{
-			"0": {"power": 1000, "aicore_freq": 1800},
-			"1": {"power": 100, "aicore_freq": 1800},
-			"2": {"power": 100, "aicore_freq": 1800},
+			"0": {"power": 1000, "aicore_util": 50, "aicore_freq": 1800},
+			"1": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
+			"2": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
 		},
 	}}); err != nil {
 		t.Fatal(err)
@@ -173,13 +179,14 @@ func TestKPIDetectorTwoLevelReportsOnlyWhenAllSubRunsAnomalous(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		clock := base + int64(i)*10
 		c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+		setKPITestLoadState(c, "biz", clock, "active")
 		sampleTs := clock + 6 + int64(i) // > L2 spacing so only the current sub-run is in [latest-L2, latest]
 		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
 			Ts: sampleTs,
 			Vals: map[string]map[string]float64{
-				"0": {"power": 1000, "aicore_freq": 1800},
-				"1": {"power": 100, "aicore_freq": 1800},
-				"2": {"power": 100, "aicore_freq": 1800},
+				"0": {"power": 1000, "aicore_util": 50, "aicore_freq": 1800},
+				"1": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
+				"2": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
 			},
 		}}); err != nil {
 			t.Fatal(err)
@@ -252,6 +259,7 @@ func TestKPIDetectorTwoLevelPartialSubRunDoesNotReport(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		clock := base + int64(i)*10
 		c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+		setKPITestLoadState(c, "biz", clock, "active")
 		device0Power := 1000.0
 		if i == 1 {
 			device0Power = 100
@@ -259,9 +267,9 @@ func TestKPIDetectorTwoLevelPartialSubRunDoesNotReport(t *testing.T) {
 		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
 			Ts: clock + 6 + int64(i),
 			Vals: map[string]map[string]float64{
-				"0": {"power": device0Power, "aicore_freq": 1800},
-				"1": {"power": 100, "aicore_freq": 1800},
-				"2": {"power": 100, "aicore_freq": 1800},
+				"0": {"power": device0Power, "aicore_util": 50, "aicore_freq": 1800},
+				"1": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
+				"2": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
 			},
 		}}); err != nil {
 			t.Fatal(err)
@@ -295,6 +303,110 @@ func TestKPIDetectorTwoLevelPartialSubRunDoesNotReport(t *testing.T) {
 	}
 }
 
+func setKPITestLoadState(c *Center, business string, now int64, state string) {
+	c.metrics.mu.Lock()
+	defer c.metrics.mu.Unlock()
+	switch state {
+	case "active":
+		c.metrics.lastAt[business] = now
+		c.metrics.series[business] = map[string]*engineMetrics{
+			"e1": {points: []metricPoint{{Ts: now - 1, Running: 2, Reqs: 1}}},
+		}
+	case "not_active":
+		c.metrics.lastAt[business] = now
+		c.metrics.series[business] = map[string]*engineMetrics{
+			"e1": {points: []metricPoint{{Ts: now - 1, Running: 0}}},
+		}
+	default:
+		delete(c.metrics.lastAt, business)
+		delete(c.metrics.series, business)
+	}
+}
+
+func TestKPIDetectorTwoLevelRequiresAllL2Active(t *testing.T) {
+	base := int64(1_700_000_040)
+	cases := []struct {
+		name          string
+		states        []string
+		wantAnomalies int
+		wantReal      bool
+		wantLoad      string
+	}{
+		{"all_active", []string{"active", "active", "active"}, 1, true, "active"},
+		{"middle_not_active", []string{"active", "not_active", "active"}, 0, false, "not_active"},
+		{"middle_unknown", []string{"active", "unknown", "active"}, 0, false, "unknown"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New(Config{DataDir: t.TempDir(), Port: 1})
+			defer func() { _ = c.kpi.Close() }()
+			c.biz["biz"] = &Business{Name: "biz"}
+			for i, state := range tc.states {
+				clock := base + int64(i)*10
+				c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+				setKPITestLoadState(c, "biz", clock, state)
+				if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
+					Ts: clock + 6 + int64(i),
+					Vals: map[string]map[string]float64{
+						"0": {"power": 1000, "aicore_util": 50, "aicore_freq": 1800},
+						"1": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
+						"2": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
+					},
+				}}); err != nil {
+					t.Fatal(err)
+				}
+				res, err := c.kpiDet.runForBusiness("biz", 10*time.Second, 30*time.Second, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0)
+				if err != nil {
+					t.Fatalf("sub-run %d: %v", i, err)
+				}
+				if i < 2 && res.Reported {
+					t.Fatalf("sub-run %d reported before L1 completed", i)
+				}
+				if i == 2 {
+					if !res.Reported {
+						t.Fatalf("final L1 result not reported: %+v", res)
+					}
+					if res.RealAnomaly != tc.wantReal {
+						t.Fatalf("RealAnomaly = %v, want %v", res.RealAnomaly, tc.wantReal)
+					}
+					if res.LoadState != tc.wantLoad {
+						t.Fatalf("LoadState = %q, want %q", res.LoadState, tc.wantLoad)
+					}
+				}
+			}
+			var anomalies int
+			if err := c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_anomaly WHERE business='biz' AND device=0 AND metric='power'`).Scan(&anomalies); err != nil {
+				t.Fatal(err)
+			}
+			if anomalies != tc.wantAnomalies {
+				t.Fatalf("anomalies = %d, want %d", anomalies, tc.wantAnomalies)
+			}
+			var loadState string
+			if err := c.kpi.db.QueryRow(`SELECT load_state FROM kpi_detect_run WHERE business='biz' ORDER BY ts DESC LIMIT 1`).Scan(&loadState); err != nil {
+				t.Fatal(err)
+			}
+			if loadState != tc.wantLoad {
+				t.Fatalf("stored load_state = %q, want %q", loadState, tc.wantLoad)
+			}
+			rows, err := c.kpi.DebugDetails("biz", base+30)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				if row.Device == 0 && row.Metric == "power" {
+					wantStatus := "ok"
+					if tc.wantAnomalies > 0 {
+						wantStatus = "anomaly"
+					}
+					if row.Status != wantStatus {
+						t.Fatalf("debug status = %q, want %q", row.Status, wantStatus)
+					}
+				}
+			}
+		})
+	}
+}
+
 func TestKPIDetectorTwoLevelConsecutiveL1Windows(t *testing.T) {
 	c := New(Config{DataDir: t.TempDir(), Port: 1})
 	defer func() { _ = c.kpi.Close() }()
@@ -305,13 +417,14 @@ func TestKPIDetectorTwoLevelConsecutiveL1Windows(t *testing.T) {
 		// advance after each L2/L1 batch completes.
 		clock := base + int64(i)
 		c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+		setKPITestLoadState(c, "biz", clock, "active")
 		sampleTs := base + int64(i)*11 + 5
 		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
 			Ts: sampleTs,
 			Vals: map[string]map[string]float64{
-				"0": {"power": 1000, "aicore_freq": 1800},
-				"1": {"power": 100, "aicore_freq": 1800},
-				"2": {"power": 100, "aicore_freq": 1800},
+				"0": {"power": 1000, "aicore_util": 50, "aicore_freq": 1800},
+				"1": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
+				"2": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
 			},
 		}}); err != nil {
 			t.Fatal(err)
@@ -356,12 +469,13 @@ func TestKPIDetectorTwoLevelIncompleteWindowDiscarded(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		clock := base + int64(i)*10
 		c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+		setKPITestLoadState(c, "biz", clock, "active")
 		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
 			Ts: clock + 6 + int64(i),
 			Vals: map[string]map[string]float64{
-				"0": {"power": 1000, "aicore_freq": 1800},
-				"1": {"power": 100, "aicore_freq": 1800},
-				"2": {"power": 100, "aicore_freq": 1800},
+				"0": {"power": 1000, "aicore_util": 50, "aicore_freq": 1800},
+				"1": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
+				"2": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
 			},
 		}}); err != nil {
 			t.Fatal(err)
@@ -373,12 +487,13 @@ func TestKPIDetectorTwoLevelIncompleteWindowDiscarded(t *testing.T) {
 	// Next L1 window starts; the incomplete previous window must not report.
 	clock := base + 30
 	c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+	setKPITestLoadState(c, "biz", clock, "active")
 	if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
 		Ts: clock + 6,
 		Vals: map[string]map[string]float64{
-			"0": {"power": 1000, "aicore_freq": 1800},
-			"1": {"power": 100, "aicore_freq": 1800},
-			"2": {"power": 100, "aicore_freq": 1800},
+			"0": {"power": 1000, "aicore_util": 50, "aicore_freq": 1800},
+			"1": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
+			"2": {"power": 100, "aicore_util": 50, "aicore_freq": 1800},
 		},
 	}}); err != nil {
 		t.Fatal(err)

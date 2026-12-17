@@ -74,11 +74,12 @@ type kpiL1Window struct {
 }
 
 type kpiL1Node struct {
-	AnomalyCount         map[string]int // device|metric -> number of L2 sub-runs anomalous
+	AnomalyCount         map[string]int // device|metric -> number of active+L2-anomalous sub-runs
 	LastDebug            []kpiDebugRow  // latest sub-run's per-device/metric debug rows
 	LastDevices          int
 	LastReferenceInvalid bool
-	LastLoadState        string
+	SubRuns              int    // number of L2 sub-runs in which this node was actually evaluated
+	AggLoadState         string // strict load state across all L2 sub-runs (active only if every sub-run active)
 }
 
 func newKPIDetector(store *kpiStore, metrics *metricsStore, logf func(format string, args ...any)) *kpiDetector {
@@ -407,20 +408,26 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 
 		// Accumulate this L2 result into the L1 window; nothing is written to
 		// kpi_anomaly/kpi_debug_detail/kpi_detect_run until L1 completes.
+		// Only active L2 sub-runs can contribute to the L1 anomaly count: a
+		// device/metric must be anomalous in every L2 of the L1 window, and every
+		// one of those L2 sub-runs must be active.
 		acc := win.Nodes[node]
 		if acc == nil {
 			acc = &kpiL1Node{AnomalyCount: make(map[string]int)}
 			win.Nodes[node] = acc
 		}
-		for _, row := range debugRows {
-			if row.Status == "anomaly" {
-				acc.AnomalyCount[kpiDebugKey(row.Device, row.Metric)]++
+		acc.SubRuns++
+		acc.AggLoadState = mergeLoadStateAll(acc.AggLoadState, nodeLoadState)
+		if nodeLoadState == "active" {
+			for _, row := range debugRows {
+				if row.Status == "anomaly" {
+					acc.AnomalyCount[kpiDebugKey(row.Device, row.Metric)]++
+				}
 			}
 		}
 		acc.LastDebug = debugRows
 		acc.LastDevices = len(current)
 		acc.LastReferenceInvalid = referenceInvalid
-		acc.LastLoadState = nodeLoadState
 	}
 
 	if !finalize {
@@ -429,6 +436,17 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 	res.Reported = true
 	res.Detected = len(win.Nodes) > 0
 	for node, acc := range win.Nodes {
+		nodeLoadState := acc.AggLoadState
+		if nodeLoadState == "" {
+			nodeLoadState = "unknown"
+		}
+		if acc.SubRuns < windowSubRuns {
+			// At least one L2 sub-run had no evaluation (missing data/filtered);
+			// it cannot be considered active for the whole L1 window.
+			nodeLoadState = mergeLoadStateAll(nodeLoadState, "unknown")
+		}
+		allSubRunsActive := nodeLoadState == "active" && acc.SubRuns == windowSubRuns
+
 		finalDebug := append([]kpiDebugRow(nil), acc.LastDebug...)
 		anomalies := make([]kpiAnomaly, 0)
 		for i := range finalDebug {
@@ -438,8 +456,9 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 				continue
 			}
 			key := kpiDebugKey(row.Device, row.Metric)
-			if acc.AnomalyCount[key] != windowSubRuns {
-				// Anomalous in some but not all L2 sub-runs: L1 final status is normal.
+			if !allSubRunsActive || acc.AnomalyCount[key] != windowSubRuns {
+				// Anomalous (or inactive) in some but not all L2 sub-runs:
+				// L1 final status is normal.
 				row.Status = "ok"
 				continue
 			}
@@ -474,14 +493,10 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 		for _, a := range anomalies {
 			flagged[a.Device] = true
 		}
-		nodeLoadState := acc.LastLoadState
-		if nodeLoadState == "" {
-			nodeLoadState = "unknown"
-		}
 		res.LoadState = mergeLoadState(res.LoadState, nodeLoadState)
-		// Only active-node anomalies count toward the profiler-trigger streak;
-		// not_active / unknown rounds are recorded but never trigger.
-		if nodeLoadState == "active" && len(anomalies) > 0 {
+		// Only L1 windows whose every L2 sub-run was active can count toward the
+		// profiler-trigger streak.
+		if allSubRunsActive && len(anomalies) > 0 {
 			res.RealAnomaly = true
 		}
 		if err := d.store.InsertDetectRun(kpiDetectRun{
@@ -505,6 +520,25 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 
 func kpiDebugKey(device int, metric string) string {
 	return strconv.Itoa(device) + "|" + metric
+}
+
+// mergeLoadStateAll combines per-L2 load states inside one L1 window. Unlike
+// mergeLoadState (across nodes, where any active node makes the business
+// active), time aggregation is strict: active requires every L2 sub-run to be
+// active; otherwise unknown takes precedence over not_active.
+func mergeLoadStateAll(cur, next string) string {
+	switch {
+	case cur == "":
+		return next
+	case next == "":
+		return cur
+	case cur == "active" && next == "active":
+		return "active"
+	case cur == "unknown" || next == "unknown":
+		return "unknown"
+	default:
+		return "not_active"
+	}
 }
 
 // mergeLoadState combines per-node activity states for the business-level
