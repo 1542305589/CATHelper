@@ -249,6 +249,29 @@ func TestKPIDetectorTwoLevelReportsOnlyWhenAllSubRunsAnomalous(t *testing.T) {
 	if !foundAnomaly {
 		t.Fatalf("debug rows missing anomalous device/metric: %+v", rows)
 	}
+	// Every device/metric in the same L2 sub-run must use the same aligned L2
+	// window end time; the last L2 time must equal the L1 record time.
+	wantL2Ts := []int64{base + 10, base + 20, base + 30}
+	seenByTs := make(map[int64]int)
+	lastTs := int64(0)
+	for i, row := range rows {
+		if i > 0 && row.Ts < lastTs {
+			t.Fatalf("debug rows are not sorted by L2 time: row %d ts=%d after %d", i, row.Ts, lastTs)
+		}
+		lastTs = row.Ts
+		seenByTs[row.Ts]++
+	}
+	if len(seenByTs) != len(wantL2Ts) {
+		t.Fatalf("debug L2 timestamps = %v, want %v", seenByTs, wantL2Ts)
+	}
+	for _, ts := range wantL2Ts {
+		if seenByTs[ts] != 9 { // 3 devices × 3 metrics per L2 sub-run
+			t.Fatalf("debug rows at L2 ts %d = %d, want 9 (all devices × metrics)", ts, seenByTs[ts])
+		}
+	}
+	if lastTs != wantTs {
+		t.Fatalf("last L2 debug ts = %d, want L1 ts %d", lastTs, wantTs)
+	}
 }
 
 func TestKPIDetectorTwoLevelPartialSubRunDoesNotReport(t *testing.T) {
@@ -549,6 +572,16 @@ func TestKPIDetectorTwoLevelIncompleteWindowDiscarded(t *testing.T) {
 	}
 	if anomalies != 0 || runs != 0 {
 		t.Fatalf("runs/anomalies = %d/%d, want 0/0 for incomplete L1 window", runs, anomalies)
+	}
+}
+
+func TestNextKPIBoundary(t *testing.T) {
+	base := time.Unix(1_700_000_040, 0) // aligned to 10s and 30s
+	if got := nextKPIBoundary(base, 30*time.Second); !got.Equal(base.Add(30 * time.Second)) {
+		t.Fatalf("nextKPIBoundary at boundary = %s, want %s", got, base.Add(30*time.Second))
+	}
+	if got := nextKPIBoundary(base.Add(5*time.Second), 30*time.Second); !got.Equal(base.Add(30 * time.Second)) {
+		t.Fatalf("nextKPIBoundary mid-bucket = %s, want %s", got, base.Add(30*time.Second))
 	}
 }
 

@@ -265,6 +265,7 @@ func (c *Center) handleBusinessConsoleKPI(w http.ResponseWriter, r *http.Request
 			return
 		}
 		if len(details) > 0 {
+			sortKPIDebugRows(details)
 			// Expose internal L2 anomaly rows when debug is off. A non-nil empty
 			// slice means detail exists for this L1 round but had no L2 anomaly.
 			l2Anomalies = make([]kpiDebugRow, 0)
@@ -349,7 +350,7 @@ func (c *Center) handleBusinessKPIInterval(w http.ResponseWriter, r *http.Reques
 	}
 	b.KPIDetectIntervalSec = detectSec
 	b.KPIReportIntervalSec = reportSec
-	b.NextKPIDetect = time.Now().Add(time.Duration(detectSec) * time.Second)
+	b.NextKPIDetect = nextKPIBoundary(time.Now(), time.Duration(detectSec)*time.Second)
 	b.kpiAnomalyStreak = 0
 	c.save()
 	c.mu.Unlock()

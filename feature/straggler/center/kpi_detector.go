@@ -201,7 +201,7 @@ func (c *Center) dueKPIBusinesses(now time.Time) []kpiDueBusiness {
 	for name, b := range c.biz {
 		interval, reportInterval := kpiBusinessIntervals(b, c.cfg.KPIDetectInterval)
 		if b.NextKPIDetect.IsZero() {
-			b.NextKPIDetect = now.Add(interval)
+			b.NextKPIDetect = nextKPIBoundary(now, interval)
 			changed = true
 		}
 		if now.Before(b.NextKPIDetect) || b.kpiDetecting {
@@ -221,10 +221,20 @@ func (c *Center) finishKPIDetection(name string, interval time.Duration) {
 	c.mu.Lock()
 	if b := c.biz[name]; b != nil {
 		b.kpiDetecting = false
-		b.NextKPIDetect = time.Now().Add(interval)
+		b.NextKPIDetect = nextKPIBoundary(time.Now(), interval)
 		c.save()
 	}
 	c.mu.Unlock()
+}
+
+// nextKPIBoundary returns the next wall-clock multiple of interval, so L2
+// detections (and therefore L1 buckets) stay on whole-second period boundaries.
+func nextKPIBoundary(now time.Time, interval time.Duration) time.Time {
+	sec := int64(interval / time.Second)
+	if sec <= 0 {
+		return now.Add(interval)
+	}
+	return time.Unix((now.Unix()/sec+1)*sec, 0)
 }
 
 // kpiBusinessIntervals returns (L2 detect, L1 report). Legacy/zero report
@@ -318,6 +328,7 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 	windowSubRuns := win.SubRuns
 	finalize := windowSubRuns == win.Target
 	l1End = win.Start + reportSec
+	l2End := win.Start + int64(windowSubRuns)*detectSec
 	d.mu.Unlock()
 
 	for node, devices := range nodes {
@@ -389,7 +400,7 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 			}
 			for device, metrics := range current {
 				row := kpiDebugRow{
-					Ts: latest, Node: node, Device: device, Metric: spec.name, Kind: "space",
+					Ts: l2End, Node: node, Device: device, Metric: spec.name, Kind: "space",
 					BandLow: bandLow, BandHigh: bandHigh, Clusters: clusters,
 				}
 				value, has := metrics[spec.name]
@@ -477,18 +488,7 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 			})
 		}
 		finalDebug := append([]kpiDebugRow(nil), acc.AllDebug...)
-		sort.SliceStable(finalDebug, func(i, j int) bool {
-			if finalDebug[i].Ts != finalDebug[j].Ts {
-				return finalDebug[i].Ts < finalDebug[j].Ts
-			}
-			if finalDebug[i].Node != finalDebug[j].Node {
-				return finalDebug[i].Node < finalDebug[j].Node
-			}
-			if finalDebug[i].Metric != finalDebug[j].Metric {
-				return finalDebug[i].Metric < finalDebug[j].Metric
-			}
-			return finalDebug[i].Device < finalDebug[j].Device
-		})
+		sortKPIDebugRows(finalDebug)
 		if err := d.store.InsertDebugDetails(business, node, l1End, finalDebug); err != nil {
 			d.logf("KPI debug detail %s/%s: %v", business, node, err)
 		}
@@ -540,6 +540,23 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 
 func kpiDebugKey(device int, metric string) string {
 	return strconv.Itoa(device) + "|" + metric
+}
+
+// sortKPIDebugRows orders detail rows by L2 window end time, then node, device
+// and metric so all devices/metrics of one L2 sub-run are grouped together.
+func sortKPIDebugRows(rows []kpiDebugRow) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		if rows[i].Ts != rows[j].Ts {
+			return rows[i].Ts < rows[j].Ts
+		}
+		if rows[i].Node != rows[j].Node {
+			return rows[i].Node < rows[j].Node
+		}
+		if rows[i].Device != rows[j].Device {
+			return rows[i].Device < rows[j].Device
+		}
+		return rows[i].Metric < rows[j].Metric
+	})
 }
 
 // mergeLoadStateAll combines per-L2 load states inside one L1 window. Unlike

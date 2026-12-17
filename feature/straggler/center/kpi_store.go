@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -867,15 +866,7 @@ func (s *kpiStore) DebugDetails(business string, ts int64) ([]kpiDebugRow, error
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Node != out[j].Node {
-			return out[i].Node < out[j].Node
-		}
-		if out[i].Device != out[j].Device {
-			return out[i].Device < out[j].Device
-		}
-		return out[i].Metric < out[j].Metric
-	})
+	sortKPIDebugRows(out)
 	return out, nil
 }
 
