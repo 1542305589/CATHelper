@@ -34,11 +34,17 @@ aicore_freq
 
 ## 3. 检测周期与聚合
 
-- 每个业务按自己的 `kpi_interval_sec` 执行检测，默认 10s；检测使用该节点最新已入库数据的时间戳作为窗口结束，若没有比上次检测更新的数据则跳过本轮。
-- 每个 `(business, node, device)` 在一个检测周期内，把最近一个检测周期长度的样本聚合为一个当前点；窗口长度与该业务的 KPI 检测周期一致（默认 30s）。
-- 聚合方式：30s midmean（trimmed mean，不是中位数）。
-- 若最近 10s 没有新数据，跳过该 device。
-- 一个检测周期只产生一个当前点。
+- 每个业务有两级 KPI 周期：第一级 `kpi_report_interval_sec`（上报/记录周期，L1），第二级 `kpi_interval_sec`（实际最小检测周期，L2）；必须满足 `L1 % L2 == 0`，否则接口返回 400。
+- 旧数据或只传单周期时 `L1 = L2` 保持兼容；业务列表添加表单默认 `300s / 60s`。
+- 调度按 L2 执行检测，使用该节点最新已入库数据的时间戳作为窗口结束，若没有比上次检测更新的数据则跳过该节点本轮。
+- 每个 `(business, node, device)` 在一个 L2 检测周期内，把最近一个 L2 周期长度的样本聚合为一个当前点；窗口长度与该业务的 L2 周期一致。
+- 聚合方式：L2 窗口内 midmean（trimmed mean，不是中位数）。
+- 若最近一个 L2 周期没有新数据，跳过该 device。
+- 一个 L2 检测周期只产生一个当前点；L2 结果先累积在内存的 L1 窗口中，不直接写入 `kpi_anomaly` / `kpi_debug_detail` / `kpi_detect_run`。
+- 一个 L1 窗口包含 `L1/L2` 个 L2 检测。只有某个 `(device, metric)` 在该 L1 窗口的**所有** L2 检测中都异常，才在 L1 结束时写入异常；否则 L1 最终状态为正常（Debug 明细同步降级为 `ok`）。
+- 缺失 L2（节点无新数据、device/metric 缺失或被跳过）按非异常处理，不满足“全部 L2 异常”。
+- L1 窗口按墙钟对齐分桶；窗口不完整（少于 `L1/L2` 个 L2 检测）时丢弃，不上报异常。KPI 记录（`kpi_detect_run`、`kpi_anomaly`、`kpi_debug_detail`）写入的时间戳使用 L1 窗口结束时间。
+- 改变 KPI 周期会清空当前未完成的 L1 累积窗口和连续异常计数。
 
 ## 4. 参考窗口
 
@@ -177,10 +183,10 @@ value, median, mad, z, created_at
 
 - 不再因为 `flagged > 50%` 设置 `invalid`，也不再跳过下一轮检测。
 - 所有时间/空间异常都正常写入 `kpi_anomaly`。
-- 如果某个业务连续 3 次 KPI 检测都至少有一条异常，自动触发一次该业务的 profiler 检测。
-- profiler 触发后设置 10 分钟冷却；冷却期内即使再次连续 3 次异常，也不触发。
+- 如果某个业务连续 3 个 L1 上报周期都至少有一条 L1 最终异常，自动触发一次该业务的 profiler 检测（L2 子检测不单独累计）。
+- profiler 触发后设置 10 分钟冷却；冷却期内即使再次连续 3 个 L1 异常周期，也不触发。
 - profiler 正在运行、业务暂停、或冷却未结束时，不触发。
-- 连续异常计数在无异常时清零；触发 profiler 后清零。
+- 连续异常计数在 L1 无异常时清零；触发 profiler 后清零。
 
 ## 12.1 参考窗口接纳率
 
@@ -193,8 +199,9 @@ value, median, mad, z, created_at
 
 ## 13. 调度与结果
 
-- KPI 检测周期是业务字段 `kpi_interval_sec`，添加业务时设置，也可通过 `POST /center/business/{name}/kpi_interval` 修改。
-- 业务添加/控制台里的 `interval_sec` 是 profiler 周期，不是 KPI 检测周期。
+- KPI 两级周期是业务字段 `kpi_report_interval_sec`（L1）和 `kpi_interval_sec`（L2），添加业务时设置，也可通过 `POST /center/business/{name}/kpi_interval` 修改为 `{"interval_sec":10,"report_interval_sec":30}`；只传 `interval_sec` 时保持旧行为 `L1=L2`。
+- 业务添加/控制台里的 `interval_sec` 是 profiler 周期，不是 KPI 周期。
+- 添加业务表单和业务控制台控制面板都提供 L1/L2 两个输入框，并在前端和后端做范围与整除校验。
 
 - 中心节点启动一个独立的 KPI 检测循环，周期 10s。
 - 每个 business 独立检测。

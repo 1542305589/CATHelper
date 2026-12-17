@@ -64,11 +64,12 @@
       <div class="row">
         <input id="bizName" placeholder="业务名称">
         <input id="bizInterval" type="number" min="60" placeholder="Profiler 周期(秒)" style="width:150px">
-        <input id="bizKPIInterval" type="number" min="5" max="86400" placeholder="KPI 检测周期(秒)" style="width:160px">
+        <input id="bizKPIReportInterval" type="number" min="5" max="86400" value="300" placeholder="KPI 上报周期（第一级，秒）" style="width:200px">
+        <input id="bizKPIDetectInterval" type="number" min="5" max="86400" value="60" placeholder="KPI 检测周期（第二级，秒）" style="width:200px">
         <input id="bizDaemons" placeholder="守护进程 ip:port（逗号分隔多个）" style="width:360px">
         <button class="primary" onclick="addBusiness()">添加</button>
       </div>
-      <div class="muted mt">Profiler 周期和 KPI 检测周期都按业务设置；KPI 检测周期默认 10s。</div>
+      <div class="muted mt">KPI 上报周期（第一级，默认 300s）必须是检测周期（第二级，默认 60s）的整数倍；检测按第二级执行，异常按第一级上报。</div>
       <div class="muted mt">守护进程格式：192.168.1.10:8080,192.168.1.11:8080</div>
     </div>
   </div>
@@ -206,15 +207,25 @@ function toggleDetail(head) {
 async function addBusiness() {
   const name = $('bizName').value.trim();
   const interval = parseInt($('bizInterval').value, 10) || 0;
-  const kpiInterval = parseInt($('bizKPIInterval').value, 10) || 10;
-  if (kpiInterval < 5 || kpiInterval > 86400) return toast('KPI 检测周期需在 [5, 86400] 秒之间', false);
+  const kpiReportInterval = parseInt($('bizKPIReportInterval').value, 10);
+  const kpiDetectInterval = parseInt($('bizKPIDetectInterval').value, 10);
+  if (!kpiDetectInterval || kpiDetectInterval < 5 || kpiDetectInterval > 86400) return toast('KPI 检测周期（第二级）需在 [5, 86400] 秒之间', false);
+  if (!kpiReportInterval || kpiReportInterval < 5 || kpiReportInterval > 86400) return toast('KPI 上报周期（第一级）需在 [5, 86400] 秒之间', false);
+  if (kpiReportInterval < kpiDetectInterval || kpiReportInterval % kpiDetectInterval !== 0) {
+    return toast('KPI 上报周期（第一级）必须是检测周期（第二级）的整数倍', false);
+  }
   const daemons = ($('bizDaemons').value || '').split(',').map(s => s.trim()).filter(Boolean).map(s => {
     const [ip, port] = s.split(':');
     return { ip, port: parseInt(port, 10) };
   });
   if (!name) return toast('请填写业务名称', false);
   try {
-    await post('/center/business', { name, interval_sec: interval, kpi_interval_sec: kpiInterval, daemons });
+    await post('/center/business', {
+      name, interval_sec: interval,
+      kpi_interval_sec: kpiDetectInterval,
+      kpi_report_interval_sec: kpiReportInterval,
+      daemons,
+    });
     toast('已添加业务 ' + name, true);
     $('bizName').value = ''; $('bizDaemons').value = '';
     refresh();

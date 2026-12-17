@@ -96,6 +96,7 @@ type businessStatus struct {
 	MinIntervalSec         int64             `json:"min_interval_sec"`
 	IntervalWarning        string            `json:"interval_warning,omitempty"`
 	KPIDetectIntervalSec   int64             `json:"kpi_interval_sec"`
+	KPIReportIntervalSec   int64             `json:"kpi_report_interval_sec"`
 	KPIBandLow             float64           `json:"kpi_band_low"`
 	KPIBandHigh            float64           `json:"kpi_band_high"`
 	KPIKMeansK             int               `json:"kpi_kmeans_k"`
@@ -151,6 +152,7 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 		warning = fmt.Sprintf("interval_sec %d below current minimum %d (report_timeout + 120s)", b.IntervalSec, minInterval)
 	}
 	bandLow, bandHigh := b.NormalizedKPIBand()
+	kpiDetect, kpiReport := kpiBusinessIntervals(b, c.cfg.KPIDetectInterval)
 	bs := businessStatus{
 		Name:                   b.Name,
 		IntervalSec:            b.IntervalSec,
@@ -159,7 +161,8 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 		ReportTimeoutSec:       timeout,
 		MinIntervalSec:         minInterval,
 		IntervalWarning:        warning,
-		KPIDetectIntervalSec:   b.KPIDetectIntervalSec,
+		KPIDetectIntervalSec:   int64(kpiDetect.Seconds()),
+		KPIReportIntervalSec:   int64(kpiReport.Seconds()),
 		KPIBandLow:             bandLow,
 		KPIBandHigh:            bandHigh,
 		KPIKMeansK:             b.NormalizedKPIKMeansK(),
@@ -193,10 +196,14 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		Name                 string    `json:"name"`
 		IntervalSec          int64     `json:"interval_sec"`
 		KPIDetectIntervalSec int64     `json:"kpi_interval_sec"`
+		DetectIntervalSec    int64     `json:"detect_interval_sec"`
+		KPIDetectAliasSec    int64     `json:"kpi_detect_interval_sec"`
+		KPIReportIntervalSec int64     `json:"kpi_report_interval_sec"`
+		ReportIntervalSec    int64     `json:"report_interval_sec"`
 		Daemons              []*Daemon `json:"daemons"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
-		http.Error(w, `invalid body: {"name","interval_sec","kpi_interval_sec","daemons":[{"ip","port"}]}`, http.StatusBadRequest)
+		http.Error(w, `invalid body: {"name","interval_sec","kpi_interval_sec","kpi_report_interval_sec","daemons":[{"ip","port"}]}`, http.StatusBadRequest)
 		return
 	}
 	if req.IntervalSec <= 0 {
@@ -209,10 +216,24 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.KPIDetectIntervalSec <= 0 {
-		req.KPIDetectIntervalSec = int64(c.cfg.KPIDetectInterval.Seconds())
+		req.KPIDetectIntervalSec = firstPositiveInt64(req.DetectIntervalSec, req.KPIDetectAliasSec)
 	}
-	if req.KPIDetectIntervalSec < 5 || req.KPIDetectIntervalSec > 86400 {
-		http.Error(w, "kpi_interval_sec must be in [5, 86400]", http.StatusBadRequest)
+	if req.KPIReportIntervalSec <= 0 {
+		req.KPIReportIntervalSec = req.ReportIntervalSec
+	}
+	if req.KPIDetectIntervalSec <= 0 {
+		defaultDetect := c.cfg.KPIDetectInterval
+		if defaultDetect < 5*time.Second {
+			defaultDetect = defaultKPIDetectInterval
+		}
+		req.KPIDetectIntervalSec = int64(defaultDetect.Seconds())
+	}
+	if req.KPIReportIntervalSec <= 0 {
+		// Legacy callers only send one interval; keep the old single-level cadence.
+		req.KPIReportIntervalSec = req.KPIDetectIntervalSec
+	}
+	if err := validateKPIIntervalPair(req.KPIDetectIntervalSec, req.KPIReportIntervalSec); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	c.mu.Lock()
@@ -221,7 +242,12 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "business already exists", http.StatusConflict)
 		return
 	}
-	b := &Business{Name: req.Name, IntervalSec: req.IntervalSec, KPIDetectIntervalSec: req.KPIDetectIntervalSec, Iterations: defaultBusinessIterations, Daemons: req.Daemons}
+	b := &Business{
+		Name: req.Name, IntervalSec: req.IntervalSec,
+		KPIDetectIntervalSec: req.KPIDetectIntervalSec,
+		KPIReportIntervalSec: req.KPIReportIntervalSec,
+		Iterations:           defaultBusinessIterations, Daemons: req.Daemons,
+	}
 	if b.Daemons == nil {
 		b.Daemons = []*Daemon{}
 	}
@@ -264,6 +290,9 @@ func (c *Center) handleRemoveBusiness(w http.ResponseWriter, r *http.Request) {
 		if err := c.kpi.DeleteBusiness(name); err != nil {
 			c.logf("remove business %s kpi data: %v", name, err)
 		}
+	}
+	if c.kpiDet != nil {
+		c.kpiDet.dropBusiness(name)
 	}
 	if err := os.RemoveAll(filepath.Join(c.cfg.DataDir, name)); err != nil {
 		c.logf("remove business %s result dir: %v", name, err)

@@ -117,7 +117,20 @@ func (c *Center) load() {
 	for _, b := range st.Businesses {
 		if b.Name != "" {
 			if b.KPIDetectIntervalSec <= 0 {
-				b.KPIDetectIntervalSec = int64(c.cfg.KPIDetectInterval.Seconds())
+				defaultDetect := c.cfg.KPIDetectInterval
+				if defaultDetect < 5*time.Second {
+					defaultDetect = defaultKPIDetectInterval
+				}
+				b.KPIDetectIntervalSec = int64(defaultDetect.Seconds())
+			}
+			// Legacy state has only one interval: preserve its behavior as L1=L2.
+			if b.KPIReportIntervalSec <= 0 {
+				b.KPIReportIntervalSec = b.KPIDetectIntervalSec
+			}
+			if b.KPIDetectIntervalSec > 0 &&
+				(b.KPIReportIntervalSec < b.KPIDetectIntervalSec || b.KPIReportIntervalSec%b.KPIDetectIntervalSec != 0) {
+				c.logf("business %s: invalid KPI intervals detect=%d report=%d; falling back to single period", b.Name, b.KPIDetectIntervalSec, b.KPIReportIntervalSec)
+				b.KPIReportIntervalSec = b.KPIDetectIntervalSec
 			}
 			if b.Iterations <= 0 {
 				b.Iterations = defaultBusinessIterations

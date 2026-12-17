@@ -476,7 +476,7 @@ curl -s -X POST localhost:8080/daemon/stop
 | `GET /center/business/{name}/metrics` | 业务 TPOT/TTFT 延迟时序（按 engine） |
 | `POST /center/op_metric/{business}/{daemon}` | 守护进程上报 op_metric（`X-Match-Key` 鉴权） |
 | `POST /center/kpi/{business}/{daemon}` | 守护进程上报 NPU KPI 样本（`X-Match-Key` 鉴权；只发带 `vals` 的行） |
-| `POST /center/business/{name}/kpi_interval` | 修改该业务的 KPI 检测周期 `{"interval_sec":10}`（5–86400） |
+| `POST /center/business/{name}/kpi_interval` | 修改该业务的两级 KPI 周期：L1 上报周期 `report_interval_sec` 与 L2 检测周期 `interval_sec`（均为 5–86400，且 L1 必须整除 L2；只传 `interval_sec` 时 L1=L2） |
 | `POST /center/business/{name}/kpi_band` | 修改空间多基线正常区间和 KMeans 模式 `{"low":0.7,"high":1.3,"k":0}`，`0 < low < 1 < high <= 10`；`k=0` 肘部法自动，`k=2` 强制两簇按大小判异常 |
 | `POST /center/business/{name}/kpi_nsigma` | 兼容保留的旧接口（当前空间 major-band 检测不使用；控制台已移除该配置面板） |
 | `POST /center/business/{name}/kpi_reference` | 兼容保留的旧接口（仅影响参考样本接纳标记；当前空间检测不使用） |

@@ -280,21 +280,25 @@ func (c *Center) handleBusinessConsoleKPI(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// handleBusinessKPIInterval updates one business's KPI detection period. This is
-// independent of the business's profiler trigger interval.
+// handleBusinessKPIInterval updates one business's two-level KPI cadence:
+// L2 kpi_interval_sec is the actual detection period, L1
+// kpi_report_interval_sec is the reporting/aggregation period.
 func (c *Center) handleBusinessKPIInterval(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var req struct {
-		IntervalSec int64 `json:"interval_sec"`
+		IntervalSec          int64 `json:"interval_sec"`            // legacy/current L2
+		DetectIntervalSec    int64 `json:"detect_interval_sec"`     // L2 alias
+		KPIDetectIntervalSec int64 `json:"kpi_interval_sec"`        // L2 alias
+		KPIDetectAliasSec    int64 `json:"kpi_detect_interval_sec"` // L2 alias
+		ReportIntervalSec    int64 `json:"report_interval_sec"`     // L1
+		KPIReportIntervalSec int64 `json:"kpi_report_interval_sec"` // L1 alias
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		http.Error(w, `invalid body: {"interval_sec":10}`, http.StatusBadRequest)
+		http.Error(w, `invalid body: {"interval_sec":10,"report_interval_sec":30}`, http.StatusBadRequest)
 		return
 	}
-	if req.IntervalSec < 5 || req.IntervalSec > 86400 {
-		http.Error(w, "interval_sec must be in [5, 86400]", http.StatusBadRequest)
-		return
-	}
+	reqDetect := firstPositiveInt64(req.IntervalSec, req.DetectIntervalSec, req.KPIDetectIntervalSec, req.KPIDetectAliasSec)
+	reqReport := firstPositiveInt64(req.ReportIntervalSec, req.KPIReportIntervalSec)
 	c.mu.Lock()
 	b := c.biz[name]
 	if b == nil {
@@ -302,11 +306,58 @@ func (c *Center) handleBusinessKPIInterval(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "business not found", http.StatusNotFound)
 		return
 	}
-	b.KPIDetectIntervalSec = req.IntervalSec
-	b.NextKPIDetect = time.Now().Add(time.Duration(req.IntervalSec) * time.Second)
+	curDetect := b.KPIDetectIntervalSec
+	if curDetect <= 0 {
+		curDetect = int64(c.cfg.KPIDetectInterval.Seconds())
+		if curDetect < 5 {
+			curDetect = int64(defaultKPIDetectInterval.Seconds())
+		}
+	}
+	curReport := b.KPIReportIntervalSec
+	if curReport <= 0 {
+		curReport = curDetect
+	}
+	detectSec := reqDetect
+	if detectSec <= 0 {
+		detectSec = curDetect
+	}
+	reportSec := reqReport
+	if reportSec <= 0 {
+		if reqDetect > 0 {
+			// Legacy single-interval update: keep L1 equal to L2.
+			reportSec = detectSec
+		} else {
+			reportSec = curReport
+		}
+	}
+	if err := validateKPIIntervalPair(detectSec, reportSec); err != nil {
+		c.mu.Unlock()
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	b.KPIDetectIntervalSec = detectSec
+	b.KPIReportIntervalSec = reportSec
+	b.NextKPIDetect = time.Now().Add(time.Duration(detectSec) * time.Second)
+	b.kpiAnomalyStreak = 0
 	c.save()
 	c.mu.Unlock()
-	writeJSON(w, map[string]any{"business": name, "kpi_interval_sec": req.IntervalSec})
+	if c.kpiDet != nil {
+		c.kpiDet.resetWindow(name)
+	}
+	writeJSON(w, map[string]any{
+		"business":                name,
+		"kpi_interval_sec":        detectSec,
+		"kpi_report_interval_sec": reportSec,
+	})
+}
+
+func firstPositiveInt64(values ...int64) int64 {
+	for _, value := range values {
+		if value > 0 {
+			return value
+		}
+	}
+	return 0
 }
 
 // handleBusinessKPIBand updates the business's KPI space major-band bounds.

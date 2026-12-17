@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestKPIMedianMAD(t *testing.T) {
@@ -49,7 +50,7 @@ func TestKPIDetectorSpaceAnomaly(t *testing.T) {
 	if _, err := c.kpi.Insert("biz", "d1", "node-a", samples); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
+	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, defaultKPIDetectInterval, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
 		t.Fatalf("runForBusiness: %v", err)
 	}
 	var count int
@@ -85,7 +86,7 @@ func TestKPIDetectorDebugDetailsIncludesNormalAndMissing(t *testing.T) {
 	if _, err := c.kpi.Insert("biz", "d1", "node-a", samples); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
+	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, defaultKPIDetectInterval, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
 		t.Fatalf("runForBusiness: %v", err)
 	}
 	var ts int64
@@ -145,7 +146,7 @@ func TestKPIDetectorSpaceOnly(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
+	if _, err := c.kpiDet.runForBusiness("biz", defaultKPIDetectInterval, defaultKPIDetectInterval, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), DefaultKPIReferenceAdmitRatio); err != nil {
 		t.Fatalf("runForBusiness: %v", err)
 	}
 	var timeCount int
@@ -161,6 +162,254 @@ func TestKPIDetectorSpaceOnly(t *testing.T) {
 	}
 	if spaceCount != 1 {
 		t.Fatalf("space anomaly count = %d, want 1", spaceCount)
+	}
+}
+
+func TestKPIDetectorTwoLevelReportsOnlyWhenAllSubRunsAnomalous(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	base := int64(1_700_000_040) // aligned to 10s and 30s
+	for i := 0; i < 3; i++ {
+		clock := base + int64(i)*10
+		c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+		sampleTs := clock + 6 + int64(i) // > L2 spacing so only the current sub-run is in [latest-L2, latest]
+		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
+			Ts: sampleTs,
+			Vals: map[string]map[string]float64{
+				"0": {"power": 1000, "aicore_freq": 1800},
+				"1": {"power": 100, "aicore_freq": 1800},
+				"2": {"power": 100, "aicore_freq": 1800},
+			},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := c.kpiDet.runForBusiness("biz", 10*time.Second, 30*time.Second, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0)
+		if err != nil {
+			t.Fatalf("sub-run %d: %v", i, err)
+		}
+		if i < 2 {
+			if res.Reported {
+				t.Fatalf("sub-run %d reported before L1 completed", i)
+			}
+			var runs, anomalies int
+			_ = c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_detect_run WHERE business='biz'`).Scan(&runs)
+			_ = c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_anomaly WHERE business='biz'`).Scan(&anomalies)
+			if runs != 0 || anomalies != 0 {
+				t.Fatalf("after sub-run %d runs=%d anomalies=%d, want 0/0", i, runs, anomalies)
+			}
+			continue
+		}
+		if !res.Reported {
+			t.Fatalf("final L1 result = %+v, want reported", res)
+		}
+	}
+
+	var runs, anomalies int
+	if err := c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_detect_run WHERE business='biz'`).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_anomaly WHERE business='biz' AND device=0 AND metric='power'`).Scan(&anomalies); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 1 || anomalies != 1 {
+		t.Fatalf("L1 runs/anomalies = %d/%d, want 1/1", runs, anomalies)
+	}
+	wantTs := base + 30
+	var runTs, anomalyTs int64
+	if err := c.kpi.db.QueryRow(`SELECT ts FROM kpi_detect_run WHERE business='biz' ORDER BY ts DESC LIMIT 1`).Scan(&runTs); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.db.QueryRow(`SELECT ts FROM kpi_anomaly WHERE business='biz' AND device=0 AND metric='power' ORDER BY ts DESC LIMIT 1`).Scan(&anomalyTs); err != nil {
+		t.Fatal(err)
+	}
+	if runTs != wantTs || anomalyTs != wantTs {
+		t.Fatalf("L1 timestamps run/anomaly = %d/%d, want %d (L1 window end)", runTs, anomalyTs, wantTs)
+	}
+	rows, err := c.kpi.DebugDetails("biz", wantTs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundAnomaly := false
+	for _, row := range rows {
+		if row.Device == 0 && row.Metric == "power" {
+			if row.Status != "anomaly" {
+				t.Fatalf("debug row = %+v, want anomaly", row)
+			}
+			foundAnomaly = true
+		}
+	}
+	if !foundAnomaly {
+		t.Fatalf("debug rows missing anomalous device/metric: %+v", rows)
+	}
+}
+
+func TestKPIDetectorTwoLevelPartialSubRunDoesNotReport(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	base := int64(1_700_000_040)
+	for i := 0; i < 3; i++ {
+		clock := base + int64(i)*10
+		c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+		device0Power := 1000.0
+		if i == 1 {
+			device0Power = 100
+		}
+		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
+			Ts: clock + 6 + int64(i),
+			Vals: map[string]map[string]float64{
+				"0": {"power": device0Power, "aicore_freq": 1800},
+				"1": {"power": 100, "aicore_freq": 1800},
+				"2": {"power": 100, "aicore_freq": 1800},
+			},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := c.kpiDet.runForBusiness("biz", 10*time.Second, 30*time.Second, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0)
+		if err != nil {
+			t.Fatalf("sub-run %d: %v", i, err)
+		}
+		if i == 2 && (!res.Reported || res.RealAnomaly) {
+			t.Fatalf("final L1 result = %+v, want reported without real anomaly", res)
+		}
+	}
+	var anomalies, runs int
+	if err := c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_anomaly WHERE business='biz'`).Scan(&anomalies); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_detect_run WHERE business='biz'`).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if anomalies != 0 || runs != 1 {
+		t.Fatalf("L1 runs/anomalies = %d/%d, want 1/0", runs, anomalies)
+	}
+	rows, err := c.kpi.DebugDetails("biz", base+30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Device == 0 && row.Metric == "power" && row.Status != "ok" {
+			t.Fatalf("debug row = %+v, want ok because not all L2 sub-runs were anomalous", row)
+		}
+	}
+}
+
+func TestKPIDetectorTwoLevelConsecutiveL1Windows(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	base := int64(1_700_000_040)
+	for i := 0; i < 6; i++ {
+		// Keep the wall clock in the first bucket; logical L1 windows must still
+		// advance after each L2/L1 batch completes.
+		clock := base + int64(i)
+		c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+		sampleTs := base + int64(i)*11 + 5
+		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
+			Ts: sampleTs,
+			Vals: map[string]map[string]float64{
+				"0": {"power": 1000, "aicore_freq": 1800},
+				"1": {"power": 100, "aicore_freq": 1800},
+				"2": {"power": 100, "aicore_freq": 1800},
+			},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		res, err := c.kpiDet.runForBusiness("biz", 10*time.Second, 30*time.Second, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0)
+		if err != nil {
+			t.Fatalf("sub-run %d: %v", i, err)
+		}
+		wantReported := i == 2 || i == 5
+		if res.Reported != wantReported {
+			t.Fatalf("sub-run %d Reported = %v, want %v", i, res.Reported, wantReported)
+		}
+	}
+	var runs, anomalies int
+	if err := c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_detect_run WHERE business='biz'`).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_anomaly WHERE business='biz' AND device=0 AND metric='power'`).Scan(&anomalies); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 2 || anomalies != 2 {
+		t.Fatalf("consecutive L1 runs/anomalies = %d/%d, want 2/2", runs, anomalies)
+	}
+	var ts1, ts2 int64
+	if err := c.kpi.db.QueryRow(`SELECT ts FROM kpi_detect_run WHERE business='biz' ORDER BY ts ASC LIMIT 1`).Scan(&ts1); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.db.QueryRow(`SELECT ts FROM kpi_detect_run WHERE business='biz' ORDER BY ts DESC LIMIT 1`).Scan(&ts2); err != nil {
+		t.Fatal(err)
+	}
+	if ts1 != base+30 || ts2 != base+60 {
+		t.Fatalf("consecutive L1 timestamps = %d/%d, want %d/%d", ts1, ts2, base+30, base+60)
+	}
+}
+
+func TestKPIDetectorTwoLevelIncompleteWindowDiscarded(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	base := int64(1_700_000_040)
+	// Only two of three L2 sub-runs fit in this L1 window.
+	for i := 0; i < 2; i++ {
+		clock := base + int64(i)*10
+		c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
+			Ts: clock + 6 + int64(i),
+			Vals: map[string]map[string]float64{
+				"0": {"power": 1000, "aicore_freq": 1800},
+				"1": {"power": 100, "aicore_freq": 1800},
+				"2": {"power": 100, "aicore_freq": 1800},
+			},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.kpiDet.runForBusiness("biz", 10*time.Second, 30*time.Second, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0); err != nil {
+			t.Fatalf("sub-run %d: %v", i, err)
+		}
+	}
+	// Next L1 window starts; the incomplete previous window must not report.
+	clock := base + 30
+	c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+	if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
+		Ts: clock + 6,
+		Vals: map[string]map[string]float64{
+			"0": {"power": 1000, "aicore_freq": 1800},
+			"1": {"power": 100, "aicore_freq": 1800},
+			"2": {"power": 100, "aicore_freq": 1800},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.kpiDet.runForBusiness("biz", 10*time.Second, 30*time.Second, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0); err != nil {
+		t.Fatal(err)
+	}
+	var anomalies, runs int
+	if err := c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_anomaly WHERE business='biz'`).Scan(&anomalies); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_detect_run WHERE business='biz'`).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if anomalies != 0 || runs != 0 {
+		t.Fatalf("runs/anomalies = %d/%d, want 0/0 for incomplete L1 window", runs, anomalies)
+	}
+}
+
+func TestKPIBusinessIntervals(t *testing.T) {
+	detect, report := kpiBusinessIntervals(&Business{KPIDetectIntervalSec: 60}, defaultKPIDetectInterval)
+	if detect != 60*time.Second || report != 60*time.Second {
+		t.Fatalf("legacy intervals = %s/%s, want 60s/60s", detect, report)
+	}
+	detect, report = kpiBusinessIntervals(&Business{KPIDetectIntervalSec: 60, KPIReportIntervalSec: 300}, defaultKPIDetectInterval)
+	if detect != 60*time.Second || report != 300*time.Second {
+		t.Fatalf("two-level intervals = %s/%s, want 60s/300s", detect, report)
+	}
+	detect, report = kpiBusinessIntervals(&Business{KPIDetectIntervalSec: 60, KPIReportIntervalSec: 90}, defaultKPIDetectInterval)
+	if detect != 60*time.Second || report != 60*time.Second {
+		t.Fatalf("invalid non-multiple intervals = %s/%s, want fallback 60s/60s", detect, report)
 	}
 }
 

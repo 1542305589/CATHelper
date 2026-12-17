@@ -277,12 +277,52 @@ func TestBusinessKPIIntervalAPI(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("set kpi interval status = %d, body = %s", rr.Code, rr.Body.String())
 	}
-	if c.biz["biz"].KPIDetectIntervalSec != 5 {
-		t.Errorf("business kpi interval = %d, want 5", c.biz["biz"].KPIDetectIntervalSec)
+	if c.biz["biz"].KPIDetectIntervalSec != 5 || c.biz["biz"].KPIReportIntervalSec != 5 {
+		t.Errorf("business kpi intervals = %d/%d, want 5/5 (legacy single interval)", c.biz["biz"].KPIDetectIntervalSec, c.biz["biz"].KPIReportIntervalSec)
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_interval", `{"interval_sec":10,"report_interval_sec":30}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("set two-level kpi intervals status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if c.biz["biz"].KPIDetectIntervalSec != 10 || c.biz["biz"].KPIReportIntervalSec != 30 {
+		t.Errorf("business kpi intervals = %d/%d, want 10/30", c.biz["biz"].KPIDetectIntervalSec, c.biz["biz"].KPIReportIntervalSec)
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_interval", `{"interval_sec":10,"report_interval_sec":25}`, nil)
+	if rr.Code != http.StatusBadRequest {
+		t.Errorf("non-divisible intervals status = %d, want 400", rr.Code)
+	}
+	if c.biz["biz"].KPIDetectIntervalSec != 10 || c.biz["biz"].KPIReportIntervalSec != 30 {
+		t.Errorf("rejected update changed intervals to %d/%d", c.biz["biz"].KPIDetectIntervalSec, c.biz["biz"].KPIReportIntervalSec)
 	}
 	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_interval", `{"interval_sec":1}`, nil)
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("invalid interval status = %d, want 400", rr.Code)
+	}
+}
+
+func TestAddBusinessTwoLevelKPIIntervalsAPI(t *testing.T) {
+	c := newKPITestCenter(t)
+	rr := serveCenter(c, http.MethodPost, "/center/business",
+		`{"name":"b2","interval_sec":600,"kpi_interval_sec":60,"kpi_report_interval_sec":300}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("add business status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	b := c.biz["b2"]
+	if b == nil || b.KPIDetectIntervalSec != 60 || b.KPIReportIntervalSec != 300 {
+		t.Fatalf("added business intervals = %+v, want detect=60 report=300", b)
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business",
+		`{"name":"b3","interval_sec":600,"kpi_interval_sec":60,"kpi_report_interval_sec":90}`, nil)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("non-divisible add business status = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business",
+		`{"name":"b4","interval_sec":600,"kpi_interval_sec":60}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("legacy add business status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if b := c.biz["b4"]; b == nil || b.KPIDetectIntervalSec != 60 || b.KPIReportIntervalSec != 60 {
+		t.Fatalf("legacy added business intervals = %+v, want detect=60 report=60", b)
 	}
 }
 

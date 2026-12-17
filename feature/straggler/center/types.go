@@ -58,7 +58,8 @@ type Business struct {
 	CyclesFailed           int               `json:"cycles_failed"`
 	VLLMMetrics            string            `json:"vllm_metrics,omitempty"`              // vllm /metrics endpoint URL (one per business)
 	Thresholds             config.Thresholds `json:"thresholds"`                          // merged-detection thresholds (zero = inherit center default)
-	KPIDetectIntervalSec   int64             `json:"kpi_interval_sec,omitempty"`          // KPI detection period (independent of profiler)
+	KPIDetectIntervalSec   int64             `json:"kpi_interval_sec,omitempty"`          // KPI detection period, L2 (minimum actual detection cadence)
+	KPIReportIntervalSec   int64             `json:"kpi_report_interval_sec,omitempty"`   // KPI report period, L1 (must be an integer multiple of L2; 0 = legacy L1=L2)
 	KPIBandLow             float64           `json:"kpi_band_low,omitempty"`              // normal-band lower bound (default 0.7)
 	KPIBandHigh            float64           `json:"kpi_band_high,omitempty"`             // normal-band upper bound (default 1.3)
 	KPIKMeansK             int               `json:"kpi_kmeans_k,omitempty"`              // 0 = elbow auto, 2 = explicit K=2 cluster-size rule
@@ -99,6 +100,26 @@ const (
 	DefaultKPIBandLow  = 0.7
 	DefaultKPIBandHigh = 1.3
 )
+
+const (
+	minKPIIntervalSec = int64(5)
+	maxKPIIntervalSec = int64(86400)
+)
+
+// validateKPIIntervalPair enforces the two-level KPI cadence: L1 report period
+// must be an integer multiple of the L2 detect period.
+func validateKPIIntervalPair(detectSec, reportSec int64) error {
+	if detectSec < minKPIIntervalSec || detectSec > maxKPIIntervalSec {
+		return fmt.Errorf("kpi_interval_sec must be in [%d, %d]", minKPIIntervalSec, maxKPIIntervalSec)
+	}
+	if reportSec < minKPIIntervalSec || reportSec > maxKPIIntervalSec {
+		return fmt.Errorf("kpi_report_interval_sec must be in [%d, %d]", minKPIIntervalSec, maxKPIIntervalSec)
+	}
+	if reportSec < detectSec || reportSec%detectSec != 0 {
+		return fmt.Errorf("kpi_report_interval_sec (%d) must be an integer multiple of kpi_interval_sec (%d)", reportSec, detectSec)
+	}
+	return nil
+}
 
 // NormalizedKPIBand returns the business's current normal-band bounds, falling
 // back to the defaults for legacy/invalid values.
