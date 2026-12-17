@@ -33,6 +33,8 @@
   #kpiRangeWrap label { display:inline-flex; align-items:center; gap:6px; font-size:13px; white-space:nowrap; }
   select { border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:13px; background:var(--card); color:var(--text); }
   .interval-form { display:flex; align-items:center; gap:8px; font-size:13px; margin-top:12px; }
+  .kpi-interval-form { display:grid; grid-template-columns:minmax(0,1fr) 96px; align-items:center; gap:8px; font-size:13px; margin-top:12px; }
+  .kpi-interval-form label { white-space:nowrap; }
   .th-grid { display:grid; grid-template-columns:128px 110px 1fr; gap:8px 10px; align-items:center; font-size:13px; }
   .th-grid label { color:var(--muted); }
   .th-grid input { width:100%; }
@@ -146,14 +148,16 @@
           <input id="iterationsInput" type="number" min="1">
           <button id="btnIterations">设置</button>
         </div>
-        <div class="interval-form">
-          KPI 上报周期（第一级，秒）:
+        <div class="kpi-interval-form">
+          <label for="kpiReportIntervalInput">KPI 上报周期（第一级，秒）:</label>
           <input id="kpiReportIntervalInput" type="number" min="5" max="86400">
         </div>
-        <div class="interval-form">
-          KPI 检测周期（第二级，秒）:
+        <div class="kpi-interval-form">
+          <label for="kpiIntervalInput">KPI 检测周期（第二级，秒）:</label>
           <input id="kpiIntervalInput" type="number" min="5" max="86400">
-          <button id="btnKPIInterval">设置</button>
+        </div>
+        <div class="controls" style="margin-top:8px;">
+          <button id="btnKPIInterval">设置 KPI 周期</button>
         </div>
         <div class="muted" style="margin-top:4px;font-size:11px;">第一级必须是第二级的整数倍；检测按第二级执行，某个设备某指标只有在第一级内所有第二级检测都异常时才上报异常。</div>
       </div>
@@ -306,6 +310,7 @@ let selectedTs = null;
 let selectedRunning = false;
 let latestThresholds = {};
 let latestDefaults = {};
+let latestKPIK = null;
 let latestProfilerCycles = [];
 let latestKPIIntervalSec = 60;
 let latestKPIReportIntervalSec = 60;
@@ -1180,7 +1185,16 @@ function fillKPIBandInputs(low, high, k, force) {
   const set = (id, val) => { if (val != null && (force || !$(id).value)) $(id).value = val; };
   set('kpiBandLow', low != null ? low : 0.7);
   set('kpiBandHigh', high != null ? high : 1.3);
-  set('kpiK', k === 2 ? 2 : 0);
+  // A <select> always has a non-empty default value ("0"), so never gate its
+  // initial/saved fill on !value. Update only when the server-side K changed or
+  // on first load so the 5s poll cannot overwrite an unsaved user selection.
+  if (k != null) {
+    const nextK = k === 2 ? 2 : 0;
+    if (force || latestKPIK === null || latestKPIK !== nextK) {
+      $('kpiK').value = String(nextK);
+    }
+    latestKPIK = nextK;
+  }
 }
 
 function fillThresholdInputs(th, force) {
