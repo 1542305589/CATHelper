@@ -787,9 +787,7 @@ function renderKPIDetail(d, ts) {
     tb.appendChild(tr);
   });
   $('kpiDetailEmpty').style.display = anomalies.length ? 'none' : 'block';
-  $('kpiDetailEmpty').textContent = debugOn
-    ? '该轮没有 debug 明细（旧版本产生的轮次未记录；请等待下一轮 KPI 检测）'
-    : '该轮 KPI 检测无异常';
+  $('kpiDetailEmpty').textContent = debugOn ? '该轮无 KPI debug 明细' : '该轮 KPI 检测无异常';
 }
 
 let kpiMetricMode = 'aicore_util';
