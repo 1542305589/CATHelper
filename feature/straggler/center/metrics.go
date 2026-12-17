@@ -337,6 +337,57 @@ func maxFloat(v []float64) float64 {
 	return v[len(v)-1]
 }
 
+// WindowSnapshot evaluates /metrics running activity strictly over the closed
+// window [from, to]. Fresh is true only when the most recent scrape is within
+// 60s of to and every known engine has at least one point in the window;
+// MinEngineRunning is the minimum Running over every in-window sample (not just
+// each engine's latest point); Points is the total number of in-window points.
+func (m *metricsStore) WindowSnapshot(business string, from, to int64) loadSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	eng, ok := m.series[business]
+	if !ok || len(eng) == 0 || to < from {
+		return loadSnapshot{}
+	}
+	fresh := m.lastAt[business] > 0 && to-m.lastAt[business] <= 60
+	minRunning := math.Inf(1)
+	points := 0
+	const participantWindow = int64(5 * 60)
+	recentSince := to - participantWindow
+	for _, e := range eng {
+		recentParticipant := false
+		observed := false
+		for _, p := range e.points {
+			if p.Ts < recentSince || p.Ts > to {
+				continue
+			}
+			recentParticipant = true
+			if p.Ts < from {
+				continue
+			}
+			observed = true
+			points++
+			if p.Running < minRunning {
+				minRunning = p.Running
+			}
+		}
+		if recentParticipant && !observed {
+			// This engine is active in the wider 5-minute metrics window but
+			// has no sample inside the L2 window; we cannot prove it was
+			// running throughout the L2 period.
+			fresh = false
+		}
+	}
+	if points == 0 || math.IsInf(minRunning, 1) {
+		minRunning = 0
+	}
+	return loadSnapshot{
+		MinEngineRunning: minRunning,
+		Points:           points,
+		Fresh:            fresh && points > 0,
+	}
+}
+
 // classifyLoad maps /metrics + aicore_util signals to the two-class activity
 // state: active, not_active, or unknown (no fresh vLLM metrics). Active requires
 // every engine's latest running >= 1 and the node's aicore_util median >= 25%.

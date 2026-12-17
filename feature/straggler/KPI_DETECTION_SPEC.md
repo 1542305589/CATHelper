@@ -36,7 +36,7 @@ aicore_freq
 
 - 每个业务有两级 KPI 周期：第一级 `kpi_report_interval_sec`（上报/记录周期，L1），第二级 `kpi_interval_sec`（实际最小检测周期，L2）；必须满足 `L1 % L2 == 0`，否则接口返回 400。
 - 旧数据或只传单周期时 `L1 = L2` 保持兼容；业务列表添加表单默认 `300s / 60s`。
-- 调度按 L2 执行检测，使用该节点最新已入库数据的时间戳作为窗口结束，若没有比上次检测更新的数据则跳过该节点本轮。
+- 调度按 L2 执行检测；检测读取已入库的 KPI 样本，使用该节点最新样本时间戳 `latest` 往前 L2 秒的窗口 `[latest-L2, latest]`，不等待检测开始后的未来数据；若没有比上次检测更新的样本则跳过该节点本轮。
 - 每个 `(business, node, device)` 在一个 L2 检测周期内，把最近一个 L2 周期长度的样本聚合为一个当前点；窗口长度与该业务的 L2 周期一致。
 - 聚合方式：L2 窗口内 midmean（trimmed mean，不是中位数）。
 - 若最近一个 L2 周期没有新数据，跳过该 device。
@@ -44,7 +44,7 @@ aicore_freq
 - 一个 L1 窗口包含 `L1/L2` 个 L2 检测。只有某个 `(device, metric)` 在该 L1 窗口的**所有** L2 检测中都异常，且该节点在该 L1 内的**所有** L2 子检测都为 `active`，才在 L1 结束时写入异常；否则 L1 最终状态为正常（Debug 明细同步降级为 `ok`）。
 - 缺失 L2（节点无新数据、device/metric 缺失或被跳过）按非异常处理，不满足“全部 L2 异常/active”。
 - 节点在一个 L1 内的 `load_state` 按时间严格合并：所有 L2 都是 `active` 才为 `active`；任一 L2 为 `unknown` 或缺失则为 `unknown`；否则为 `not_active`。只有 L1 为全 `active` 的真实异常才累计 profiler 连续异常计数。
-- 每个 L2 的 `active` 在 L2 检测执行时判定一次，不是整个 L2 周期持续采样保证：vLLM 侧取当前时刻向前 5 分钟窗口，要求最新抓取在 60s 内且每个参与 engine 在窗口内的最新 `running >= 1`；KPI 侧对该 L2 窗口内样本按 device 聚合后取 `aicore_util` 中位数，要求 >= 25%。
+- 每个 L2 的 `active` 在 L2 检测执行时判定一次，使用与 KPI 检测相同的回溯 L2 窗口 `[latest-L2, latest]`，不是整个 L2 周期持续采样保证：vLLM 侧要求最新抓取在 60s 内、每个近 5 分钟内参与 metrics 的 DP engine 在窗口内至少有一个采样且窗口内**所有**采样的 `running >= 1`；KPI 侧对该 L2 窗口内样本按 device 聚合后取 `aicore_util` 中位数，要求 >= 25%。任一参与 engine 在窗口内无采样或抓取过期按 `unknown` 处理，任一采样 `running < 1` 按 `not_active` 处理。
 - L1 窗口按墙钟对齐分桶；窗口不完整（少于 `L1/L2` 个 L2 检测）时丢弃，不上报异常。KPI 记录（`kpi_detect_run`、`kpi_anomaly`、`kpi_debug_detail`）写入的时间戳使用 L1 窗口结束时间。
 - 改变 KPI 周期会清空当前未完成的 L1 累积窗口和连续异常计数。
 

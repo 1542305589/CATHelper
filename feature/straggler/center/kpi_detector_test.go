@@ -310,12 +310,27 @@ func setKPITestLoadState(c *Center, business string, now int64, state string) {
 	case "active":
 		c.metrics.lastAt[business] = now
 		c.metrics.series[business] = map[string]*engineMetrics{
-			"e1": {points: []metricPoint{{Ts: now - 1, Running: 2, Reqs: 1}}},
+			"e1": {points: []metricPoint{
+				{Ts: now - 10, Running: 2, Reqs: 1},
+				{Ts: now - 1, Running: 2, Reqs: 1},
+			}},
 		}
 	case "not_active":
 		c.metrics.lastAt[business] = now
 		c.metrics.series[business] = map[string]*engineMetrics{
-			"e1": {points: []metricPoint{{Ts: now - 1, Running: 0}}},
+			"e1": {points: []metricPoint{
+				{Ts: now - 10, Running: 0},
+				{Ts: now - 1, Running: 0},
+			}},
+		}
+	case "running_drops_in_window":
+		// Latest value is >= 1, but an earlier sample inside the L2 window is 0.
+		c.metrics.lastAt[business] = now
+		c.metrics.series[business] = map[string]*engineMetrics{
+			"e1": {points: []metricPoint{
+				{Ts: now - 2, Running: 0},
+				{Ts: now - 1, Running: 2, Reqs: 1},
+			}},
 		}
 	default:
 		delete(c.metrics.lastAt, business)
@@ -335,6 +350,7 @@ func TestKPIDetectorTwoLevelRequiresAllL2Active(t *testing.T) {
 		{"all_active", []string{"active", "active", "active"}, 1, true, "active"},
 		{"middle_not_active", []string{"active", "not_active", "active"}, 0, false, "not_active"},
 		{"middle_unknown", []string{"active", "unknown", "active"}, 0, false, "unknown"},
+		{"middle_running_drops_in_window", []string{"active", "running_drops_in_window", "active"}, 0, false, "not_active"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -417,8 +433,13 @@ func TestKPIDetectorTwoLevelConsecutiveL1Windows(t *testing.T) {
 		// advance after each L2/L1 batch completes.
 		clock := base + int64(i)
 		c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
-		setKPITestLoadState(c, "biz", clock, "active")
 		sampleTs := base + int64(i)*11 + 5
+		c.metrics.mu.Lock()
+		c.metrics.lastAt["biz"] = sampleTs
+		c.metrics.series["biz"] = map[string]*engineMetrics{
+			"e1": {points: []metricPoint{{Ts: sampleTs, Running: 2, Reqs: 1}}},
+		}
+		c.metrics.mu.Unlock()
 		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
 			Ts: sampleTs,
 			Vals: map[string]map[string]float64{

@@ -354,7 +354,14 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 				utilValues = append(utilValues, value)
 			}
 		}
-		nodeLoadState := classifyLoad(load, median(utilValues))
+		activeLoad := loadSnapshot{}
+		if d.metrics != nil {
+			// Strict L2 active gate: every known DP engine must have
+			// running >= 1 across all /metrics samples inside the same
+			// backward L2 window used for the KPI samples ([latest-L2, latest]).
+			activeLoad = d.metrics.WindowSnapshot(business, since, latest)
+		}
+		nodeLoadState := classifyLoad(activeLoad, median(utilValues))
 
 		// Space dimension only: per metric, cluster the current round's device
 		// values into baselines and flag values outside the 0.7-1.3 band. No

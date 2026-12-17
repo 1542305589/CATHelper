@@ -62,6 +62,67 @@ func TestLoadSnapshotMinEngineRunning(t *testing.T) {
 	}
 }
 
+func TestWindowSnapshotRequiresEveryDPEngineRunningThroughoutL2Window(t *testing.T) {
+	m := newMetricsStore()
+	now := int64(10000)
+	from := now - 60
+	m.lastAt["biz"] = now
+	m.series["biz"] = map[string]*engineMetrics{
+		"dp0": {points: []metricPoint{{Ts: now - 50, Running: 2}, {Ts: now - 10, Running: 1}}},
+		"dp1": {points: []metricPoint{{Ts: now - 40, Running: 1}, {Ts: now - 5, Running: 3}}},
+		"old": {points: []metricPoint{{Ts: now - 400, Running: 0}}},
+	}
+	s := m.WindowSnapshot("biz", from, now)
+	if !s.Fresh || s.Points != 4 || s.MinEngineRunning != 1 {
+		t.Fatalf("WindowSnapshot = %+v, want fresh 4 points min=1 (stale engine ignored)", s)
+	}
+	if got := classifyLoad(s, 50); got != "active" {
+		t.Fatalf("classifyLoad(all running >=1 throughout window) = %q, want active", got)
+	}
+
+	// A zero sample inside the L2 window must make the whole L2 window not_active,
+	// even though the engine's latest running is back to >=1.
+	m.series["biz"]["dp1"].points = []metricPoint{
+		{Ts: now - 40, Running: 1},
+		{Ts: now - 20, Running: 0},
+		{Ts: now - 5, Running: 3},
+	}
+	s = m.WindowSnapshot("biz", from, now)
+	if !s.Fresh || s.MinEngineRunning != 0 {
+		t.Fatalf("WindowSnapshot with in-window idle sample = %+v, want fresh min=0", s)
+	}
+	if got := classifyLoad(s, 50); got != "not_active" {
+		t.Fatalf("classifyLoad(in-window idle sample) = %q, want not_active", got)
+	}
+
+	// A zero sample outside the L2 window is ignored.
+	m.series["biz"]["dp1"].points = []metricPoint{
+		{Ts: now - 90, Running: 0},
+		{Ts: now - 40, Running: 1},
+		{Ts: now - 5, Running: 3},
+	}
+	s = m.WindowSnapshot("biz", from, now)
+	if !s.Fresh || s.MinEngineRunning != 1 {
+		t.Fatalf("WindowSnapshot with out-of-window idle sample = %+v, want min=1", s)
+	}
+
+	// Every known DP engine must have a sample in the L2 window; an engine with
+	// no sample in the window cannot prove active -> unknown.
+	m.series["biz"]["dp1"].points = []metricPoint{{Ts: now - 120, Running: 3}}
+	s = m.WindowSnapshot("biz", from, now)
+	if s.Fresh || classifyLoad(s, 50) != "unknown" {
+		t.Fatalf("WindowSnapshot with engine missing in window = %+v, want unknown", s)
+	}
+
+	// Stale last scrape also cannot be active.
+	m.series["biz"]["dp1"].points = []metricPoint{{Ts: now - 40, Running: 3}}
+	m.lastAt["biz"] = now - 120
+	s = m.WindowSnapshot("biz", from, now)
+	if s.Fresh || classifyLoad(s, 50) != "unknown" {
+		t.Fatalf("WindowSnapshot with stale scrape = %+v, want unknown", s)
+	}
+}
+
 func TestKPIReferenceWindowConstants(t *testing.T) {
 	if kpiReferenceLimit != 50000 {
 		t.Fatalf("kpiReferenceLimit = %d, want 50000", kpiReferenceLimit)
