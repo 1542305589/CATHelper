@@ -10,7 +10,7 @@
 
 - 检测周期：每个业务单独配置，默认 10s，最小 5s，与该业务的 profiler 检测周期完全独立。
 - 检测指标：支持全部 11 个 KPI 指标，通过业务级 metric 过滤勾选需要检测的指标；默认只勾选 `power`、`aicore_util`、`aicore_freq`。
-- 支持的 11 个指标：`temp`、`power`、`aicore_freq`、`aicore_util`、`hbm_bandwidth_util`、`hbm_util`、`tx_bandwidth`、`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty`；其中 `rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty` 为累计计数器，聚合时计算窗口内的增量（`last - first`，处理 64 位回绕）。
+- 支持的 11 个指标：`temp`、`power`、`aicore_freq`、`aicore_util`、`hbm_bandwidth_util`、`hbm_util`、`tx_bandwidth`、`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty`；其中 `rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty` 为累计计数器，聚合时计算窗口内增量（`last - first`，处理 64 位回绕）；**增量 > 0 直接判该设备该指标异常，增量 = 0 为正常，不参与 KMeans/major-band 检测**。
 - `nic_rx_all_pkg` 只采集不参与 11 个检测指标；CPU 指标不参与卡级检测。
 - 检测只使用通过中心节点 device 过滤规则的 device，以及通过 metric 过滤勾选的指标。
 - KPI 数据查询只保留内部 SQL，不对外提供 latest/history HTTP API。

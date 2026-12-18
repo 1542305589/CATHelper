@@ -414,6 +414,30 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ba
 		}
 		var debugRows []kpiDebugRow
 		for _, spec := range selectedSpecs {
+			if spec.counter {
+				// Cumulative counters use no clustering/band algorithm: any
+				// positive increment inside the detection window is an anomaly.
+				for device, metrics := range current {
+					row := kpiDebugRow{
+						Ts: cycleEnd, Node: node, Device: device, Metric: spec.name, Kind: "space",
+						BandLow: bandLow, BandHigh: bandHigh, LoadState: nodeLoadState,
+					}
+					value, has := metrics[spec.name]
+					if !has {
+						row.Status = "missing"
+						debugRows = append(debugRows, row)
+						continue
+					}
+					row.Value = value
+					if value > 0 {
+						row.Status = "anomaly"
+					} else {
+						row.Status = "ok"
+					}
+					debugRows = append(debugRows, row)
+				}
+				continue
+			}
 			values := make(map[int]float64)
 			for device, metrics := range current {
 				if value, ok := metrics[spec.name]; ok {

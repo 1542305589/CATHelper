@@ -64,20 +64,16 @@ func TestKPIDetectorMetricFilterSelectsMetricsAndCounterDelta(t *testing.T) {
 	c.kpiDet.now = func() time.Time { return time.Unix(base, 0) }
 	setKPITestLoadState(c, "biz", base, "active")
 	for idx, ts := range []int64{base - 8, base - 2} {
-		delta := 100.0
+		counter0 := 100.0
 		if idx == 1 {
-			delta = 1100.0
-		}
-		baseDelta := 100.0
-		if idx == 1 {
-			baseDelta = 110.0
+			counter0 = 101.0 // increment by 1 -> counter anomaly directly
 		}
 		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
 			Ts: ts,
 			Vals: map[string]map[string]float64{
-				"0": {"temp": 40, "power": 1000, "aicore_util": 50, "roce_tx_err_pkt": delta},
-				"1": {"temp": 40, "power": 100, "aicore_util": 50, "roce_tx_err_pkt": baseDelta},
-				"2": {"temp": 40, "power": 100, "aicore_util": 50, "roce_tx_err_pkt": baseDelta},
+				"0": {"temp": 40, "power": 1000, "aicore_util": 50, "roce_tx_err_pkt": counter0},
+				"1": {"temp": 40, "power": 100, "aicore_util": 50, "roce_tx_err_pkt": 100},
+				"2": {"temp": 40, "power": 100, "aicore_util": 50, "roce_tx_err_pkt": 100},
 			},
 		}}); err != nil {
 			t.Fatal(err)
@@ -101,12 +97,19 @@ func TestKPIDetectorMetricFilterSelectsMetricsAndCounterDelta(t *testing.T) {
 		if row.Metric != "temp" && row.Metric != "roce_tx_err_pkt" {
 			t.Fatalf("unselected metric leaked into debug rows: %+v", row)
 		}
-		if row.Metric == "roce_tx_err_pkt" && row.Device == 0 {
-			if row.Value != 1000 {
-				t.Fatalf("counter delta value = %v, want 1000", row.Value)
-			}
-			if row.Status != "anomaly" {
-				t.Fatalf("counter delta status = %q, want anomaly", row.Status)
+		if row.Metric == "roce_tx_err_pkt" {
+			switch row.Device {
+			case 0:
+				if row.Value != 1 {
+					t.Fatalf("counter delta value = %v, want 1", row.Value)
+				}
+				if row.Status != "anomaly" {
+					t.Fatalf("counter delta status = %q, want anomaly for any positive increment", row.Status)
+				}
+			default:
+				if row.Value != 0 || row.Status != "ok" {
+					t.Fatalf("zero-increment counter row = %+v, want ok delta 0", row)
+				}
 			}
 		}
 	}
