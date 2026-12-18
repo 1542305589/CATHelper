@@ -9,9 +9,10 @@
 中心节点周期性消费已入库的 NPU KPI 数据，对每个业务、每个节点、每张 device 做时间和空间两个维度的异常检测。
 
 - 检测周期：每个业务单独配置，默认 10s，最小 5s，与该业务的 profiler 检测周期完全独立。
-- 检测指标：只检测 `power`、`aicore_util`、`aicore_freq`。
-- 其它 KPI 指标不检测、不入参考窗口、不参与统计。
-- 检测只使用通过中心节点 device 过滤规则的 device。
+- 检测指标：支持全部 11 个 KPI 指标，通过业务级 metric 过滤勾选需要检测的指标；默认只勾选 `power`、`aicore_util`、`aicore_freq`。
+- 支持的 11 个指标：`temp`、`power`、`aicore_freq`、`aicore_util`、`hbm_bandwidth_util`、`hbm_util`、`tx_bandwidth`、`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty`；其中 `rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty` 为累计计数器，聚合时计算窗口内的增量（`last - first`，处理 64 位回绕）。
+- `nic_rx_all_pkg` 只采集不参与 11 个检测指标；CPU 指标不参与卡级检测。
+- 检测只使用通过中心节点 device 过滤规则的 device，以及通过 metric 过滤勾选的指标。
 - KPI 数据查询只保留内部 SQL，不对外提供 latest/history HTTP API。
 
 ## 2. 数据来源
@@ -22,15 +23,7 @@
 business, daemon, node, ts, device, metrics(JSON)
 ```
 
-检测只读取 `metrics` 中的：
-
-```text
-power
-aicore_util
-aicore_freq
-```
-
-缺失值不参与统计，也不进入参考窗口。
+检测读取 `metrics` 中 11 个受支持指标里的勾选项，未勾选的指标不参与检测和 Debug 明细。累计计数器在检测窗口内按每张 device 的首尾值计算增量；缺失值不参与统计，也不进入参考窗口。
 
 ## 3. 检测周期与聚合
 
@@ -201,6 +194,7 @@ value, median, mad, z, created_at
 ## 13. 调度与结果
 
 - KPI 检测周期是业务字段 `kpi_interval_sec`，添加业务时设置，也可通过 `POST /center/business/{name}/kpi_interval` 修改为 `{"interval_sec":10}`（5–86400）。
+- 业务级指标过滤通过 `GET/POST /center/business/{name}/kpi/filter` 读取/保存：GET 返回 `metrics` 与 `metric_options`（11 项）；POST 传 `{"metrics":[...]}` 保存勾选指标（空数组表示不检测任何指标，非法指标名返回 400）。保存后会清空内存中的连续异常计数。
 - `kpi_report_interval_sec` / `report_interval_sec` 仅为兼容保留，接口仍接受但忽略。
 - 业务添加/控制台里的 `interval_sec` 是 profiler 周期，不是 KPI 周期。
 - 添加业务表单和业务控制台控制面板都只提供一个 KPI 检测周期输入框，前端和后端做范围校验。

@@ -115,6 +115,10 @@ func newKPIStore(path string, logf func(format string, args ...any)) (*kpiStore,
 			node TEXT NOT NULL,
 			PRIMARY KEY (business, node)
 		)`,
+		`CREATE TABLE IF NOT EXISTS kpi_metric_filter (
+			business TEXT NOT NULL PRIMARY KEY,
+			metrics TEXT NOT NULL
+		)`,
 		`CREATE TABLE IF NOT EXISTS kpi_anomaly (
 			business TEXT NOT NULL,
 			node TEXT NOT NULL,
@@ -558,6 +562,48 @@ func (s *kpiStore) Filters(business string) ([]kpiFilter, error) {
 	return out, nil
 }
 
+// MetricFilter returns the business's selected KPI metrics. When nothing has
+// been saved, the legacy default three metrics are returned.
+func (s *kpiStore) MetricFilter(business string) ([]string, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("kpi store disabled")
+	}
+	var raw string
+	err := s.db.QueryRow(`SELECT metrics FROM kpi_metric_filter WHERE business = ?`, business).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return defaultKPIMetrics(), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err != nil {
+		return nil, err
+	}
+	out := normalizeKPIMetricSelection(list)
+	if out == nil {
+		out = []string{}
+	}
+	return out, nil
+}
+
+// SetMetricFilter replaces the business-wide selected KPI metrics. An empty
+// slice is meaningful: no metric is detected until the user selects one.
+func (s *kpiStore) SetMetricFilter(business string, metrics []string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("kpi store disabled")
+	}
+	metrics = normalizeKPIMetricSelection(metrics)
+	raw, err := json.Marshal(metrics)
+	if err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err = s.db.Exec(`INSERT OR REPLACE INTO kpi_metric_filter (business, metrics) VALUES (?, ?)`, business, string(raw))
+	return err
+}
+
 // DeleteBusiness removes all KPI samples and filters for a business.
 func (s *kpiStore) DeleteBusiness(business string) error {
 	if s == nil || s.db == nil {
@@ -577,6 +623,9 @@ func (s *kpiStore) DeleteBusiness(business string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kpi_filter_all WHERE business = ?`, business); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM kpi_metric_filter WHERE business = ?`, business); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kpi_anomaly WHERE business = ?`, business); err != nil {

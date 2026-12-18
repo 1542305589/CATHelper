@@ -2,10 +2,12 @@ package center
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"math/rand"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -37,12 +39,75 @@ type kpiMetricSpec struct {
 	madFloor    float64
 	madFloorPct float64
 	absolute    bool
+	counter     bool // cumulative counter: aggregate as last-first delta over the window
 }
 
 var kpiMetricSpecs = []kpiMetricSpec{
+	{name: "temp", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
 	{name: "power", timeN: 4, spaceN: 4, madFloor: 5, absolute: true},
-	{name: "aicore_util", timeN: 4, spaceN: 4, madFloor: 5, absolute: true},
 	{name: "aicore_freq", timeN: 3, spaceN: 3, madFloor: 5, madFloorPct: 0.0675, absolute: false},
+	{name: "aicore_util", timeN: 4, spaceN: 4, madFloor: 5, absolute: true},
+	{name: "hbm_bandwidth_util", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
+	{name: "hbm_util", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
+	{name: "tx_bandwidth", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
+	{name: "rx_pfc_pkt", timeN: 4, spaceN: 4, madFloor: 1, absolute: true, counter: true},
+	{name: "roce_tx_err_pkt", timeN: 4, spaceN: 4, madFloor: 1, absolute: true, counter: true},
+	{name: "roce_out_of_order", timeN: 4, spaceN: 4, madFloor: 1, absolute: true, counter: true},
+	{name: "roce_new_pkt_rty", timeN: 4, spaceN: 4, madFloor: 1, absolute: true, counter: true},
+}
+
+// defaultKPIMetricNames keeps the legacy three compute metrics enabled until
+// the user saves an explicit metric filter selection.
+var defaultKPIMetricNames = []string{"power", "aicore_util", "aicore_freq"}
+
+func kpiMetricSpecByName(name string) (kpiMetricSpec, bool) {
+	for _, spec := range kpiMetricSpecs {
+		if spec.name == name {
+			return spec, true
+		}
+	}
+	return kpiMetricSpec{}, false
+}
+
+func defaultKPIMetrics() []string {
+	return append([]string(nil), defaultKPIMetricNames...)
+}
+
+func allKPIMetricNames() []string {
+	out := make([]string, 0, len(kpiMetricSpecs))
+	for _, spec := range kpiMetricSpecs {
+		out = append(out, spec.name)
+	}
+	return out
+}
+
+// normalizeKPIMetricSelection trims/dedupes names and returns them in the
+// canonical all-metrics order; unknown names are ignored.
+func normalizeKPIMetricSelection(in []string) []string {
+	selected := make(map[string]bool, len(in))
+	for _, name := range in {
+		name = strings.TrimSpace(name)
+		if _, ok := kpiMetricSpecByName(name); ok {
+			selected[name] = true
+		}
+	}
+	out := make([]string, 0, len(selected))
+	for _, spec := range kpiMetricSpecs {
+		if selected[spec.name] {
+			out = append(out, spec.name)
+		}
+	}
+	return out
+}
+
+func validateKPIMetricSelection(in []string) error {
+	for _, name := range in {
+		name = strings.TrimSpace(name)
+		if _, ok := kpiMetricSpecByName(name); !ok {
+			return fmt.Errorf("unknown KPI metric %q", name)
+		}
+	}
+	return nil
 }
 
 type kpiStats struct {
@@ -271,6 +336,20 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ba
 	for _, f := range filters {
 		byNode[f.Node] = f
 	}
+	selectedMetricNames, err := d.store.MetricFilter(business)
+	if err != nil {
+		return res, err
+	}
+	selectedMetricSet := make(map[string]bool, len(selectedMetricNames))
+	for _, name := range selectedMetricNames {
+		selectedMetricSet[name] = true
+	}
+	selectedSpecs := make([]kpiMetricSpec, 0, len(selectedMetricNames))
+	for _, spec := range kpiMetricSpecs {
+		if selectedMetricSet[spec.name] {
+			selectedSpecs = append(selectedSpecs, spec)
+		}
+	}
 
 	for node, devices := range nodes {
 		nodeKey := kpiNodeKey(business, node)
@@ -334,7 +413,7 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ba
 			referenceInvalid = true
 		}
 		var debugRows []kpiDebugRow
-		for _, spec := range kpiMetricSpecs {
+		for _, spec := range selectedSpecs {
 			values := make(map[int]float64)
 			for device, metrics := range current {
 				if value, ok := metrics[spec.name]; ok {
@@ -571,13 +650,38 @@ func aggregateCurrent(samples []kpiStoredSample, allow []int) map[int]map[string
 	for device, metrics := range grouped {
 		values := make(map[string]float64, len(metrics))
 		for metric, list := range metrics {
-			values[metric] = midmean(list)
+			spec, ok := kpiMetricSpecByName(metric)
+			if !ok {
+				continue
+			}
+			if spec.counter {
+				values[metric] = kpiCounterDelta(list)
+			} else {
+				values[metric] = midmean(list)
+			}
 		}
 		if len(values) > 0 {
 			out[device] = values
 		}
 	}
 	return out
+}
+
+// kpiCounterDelta computes the increment of a cumulative counter over the
+// detection window, handling 64-bit counter wrap.
+func kpiCounterDelta(vals []float64) float64 {
+	if len(vals) < 2 {
+		return 0
+	}
+	first, last := vals[0], vals[len(vals)-1]
+	delta := last - first
+	if delta < 0 {
+		delta += math.MaxUint64
+		if delta < 0 {
+			return 0
+		}
+	}
+	return delta
 }
 
 // aggregateReference groups raw reference samples into the same window buckets as
@@ -608,7 +712,15 @@ func aggregateReference(ref []kpiRefPoint, windowSec int64) []kpiRefPoint {
 	for _, b := range buckets {
 		metrics := make(map[string]float64)
 		for metric, values := range b.values {
-			metrics[metric] = midmean(values)
+			spec, ok := kpiMetricSpecByName(metric)
+			if !ok {
+				continue
+			}
+			if spec.counter {
+				metrics[metric] = kpiCounterDelta(values)
+			} else {
+				metrics[metric] = midmean(values)
+			}
 		}
 		if len(metrics) > 0 {
 			out = append(out, kpiRefPoint{Ts: b.ts, Metrics: metrics})

@@ -70,6 +70,52 @@ func TestKPIIngestAndQuery(t *testing.T) {
 	}
 }
 
+func TestKPIMetricFilterAPI(t *testing.T) {
+	c := newKPITestCenter(t)
+	rr := serveCenter(c, http.MethodGet, "/center/business/biz/kpi/filter", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get filter status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Filters       []kpiFilter `json:"filters"`
+		Metrics       []string    `json:"metrics"`
+		MetricOptions []string    `json:"metric_options"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.MetricOptions) != 11 {
+		t.Fatalf("metric_options = %d, want 11", len(resp.MetricOptions))
+	}
+	if len(resp.Metrics) != 3 {
+		t.Fatalf("default metrics = %v, want current 3 metrics", resp.Metrics)
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi/filter", `{"metrics":["temp","roce_tx_err_pkt"]}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("set metric filter status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Metrics) != 2 {
+		t.Fatalf("selected metrics = %v, want 2", resp.Metrics)
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi/filter", `{"metrics":[]}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("clear metric filter status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Metrics) != 0 {
+		t.Fatalf("cleared metrics = %v, want empty", resp.Metrics)
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi/filter", `{"metrics":["not_a_metric"]}`, nil)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid metric filter status = %d, want 400", rr.Code)
+	}
+}
+
 func TestKPIFilterAPI(t *testing.T) {
 	c := newKPITestCenter(t)
 	body := `{"node":"node-a","samples":[{"ts":100,"vals":{"0":{"temp":49},"1":{"temp":50},"2":{"temp":51}}}]}`

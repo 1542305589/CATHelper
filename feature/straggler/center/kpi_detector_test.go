@@ -35,6 +35,120 @@ func TestKPIAggregateCurrent(t *testing.T) {
 	}
 }
 
+func TestKPIAggregateCurrentCounterDelta(t *testing.T) {
+	samples := []kpiStoredSample{
+		{Device: 0, Ts: 100, Metrics: map[string]float64{"roce_tx_err_pkt": 100, "temp": 40}},
+		{Device: 0, Ts: 101, Metrics: map[string]float64{"roce_tx_err_pkt": 130, "temp": 50}},
+		{Device: 0, Ts: 102, Metrics: map[string]float64{"roce_tx_err_pkt": 150, "temp": 60}},
+	}
+	current := aggregateCurrent(samples, []int{0})
+	if got := current[0]["roce_tx_err_pkt"]; got != 50 {
+		t.Fatalf("counter delta = %v, want 50 (last-first over window)", got)
+	}
+	if got := current[0]["temp"]; got != 50 {
+		t.Fatalf("continuous temp = %v, want 50 (midmean)", got)
+	}
+	if got := kpiCounterDelta([]float64{100, 130, 150}); got != 50 {
+		t.Fatalf("kpiCounterDelta = %v, want 50", got)
+	}
+}
+
+func TestKPIDetectorMetricFilterSelectsMetricsAndCounterDelta(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	if err := c.kpi.SetMetricFilter("biz", []string{"temp", "roce_tx_err_pkt"}); err != nil {
+		t.Fatal(err)
+	}
+	base := int64(1_700_000_040)
+	c.kpiDet.now = func() time.Time { return time.Unix(base, 0) }
+	setKPITestLoadState(c, "biz", base, "active")
+	for idx, ts := range []int64{base - 8, base - 2} {
+		delta := 100.0
+		if idx == 1 {
+			delta = 1100.0
+		}
+		baseDelta := 100.0
+		if idx == 1 {
+			baseDelta = 110.0
+		}
+		if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
+			Ts: ts,
+			Vals: map[string]map[string]float64{
+				"0": {"temp": 40, "power": 1000, "aicore_util": 50, "roce_tx_err_pkt": delta},
+				"1": {"temp": 40, "power": 100, "aicore_util": 50, "roce_tx_err_pkt": baseDelta},
+				"2": {"temp": 40, "power": 100, "aicore_util": 50, "roce_tx_err_pkt": baseDelta},
+			},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := c.kpiDet.runForBusiness("biz", 10*time.Second, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Detected {
+		t.Fatal("detection did not run")
+	}
+	rows, err := c.kpi.DebugDetails("biz", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 6 { // 3 devices × 2 selected metrics
+		t.Fatalf("debug rows = %d, want 6 (selected metrics only)", len(rows))
+	}
+	for _, row := range rows {
+		if row.Metric != "temp" && row.Metric != "roce_tx_err_pkt" {
+			t.Fatalf("unselected metric leaked into debug rows: %+v", row)
+		}
+		if row.Metric == "roce_tx_err_pkt" && row.Device == 0 {
+			if row.Value != 1000 {
+				t.Fatalf("counter delta value = %v, want 1000", row.Value)
+			}
+			if row.Status != "anomaly" {
+				t.Fatalf("counter delta status = %q, want anomaly", row.Status)
+			}
+		}
+	}
+	var rawAnomalies int
+	if err := c.kpi.db.QueryRow(`SELECT anomalies FROM kpi_detect_run WHERE business='biz' AND ts = ?`, base).Scan(&rawAnomalies); err != nil {
+		t.Fatal(err)
+	}
+	if rawAnomalies != 1 {
+		t.Fatalf("history raw anomalies = %d, want 1 (counter delta anomaly)", rawAnomalies)
+	}
+}
+
+func TestKPIDetectorEmptyMetricFilterDetectsNothing(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	if err := c.kpi.SetMetricFilter("biz", []string{}); err != nil {
+		t.Fatal(err)
+	}
+	base := int64(1_700_000_040)
+	c.kpiDet.now = func() time.Time { return time.Unix(base, 0) }
+	setKPITestLoadState(c, "biz", base, "active")
+	insertKPICycleSample(t, c, base, 0, true)
+	if _, err := c.kpiDet.runForBusiness("biz", 10*time.Second, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.kpi.DebugDetails("biz", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("debug rows = %d, want 0 when no metrics selected", len(rows))
+	}
+	var rawAnomalies int
+	if err := c.kpi.db.QueryRow(`SELECT anomalies FROM kpi_detect_run WHERE business='biz' AND ts = ?`, base).Scan(&rawAnomalies); err != nil {
+		t.Fatal(err)
+	}
+	if rawAnomalies != 0 {
+		t.Fatalf("history raw anomalies = %d, want 0 when no metrics selected", rawAnomalies)
+	}
+}
+
 func setKPITestLoadState(c *Center, business string, now int64, state string) {
 	c.metrics.mu.Lock()
 	defer c.metrics.mu.Unlock()

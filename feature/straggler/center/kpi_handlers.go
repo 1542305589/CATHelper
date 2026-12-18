@@ -86,7 +86,8 @@ func (c *Center) handleBusinessKPIDevices(w http.ResponseWriter, r *http.Request
 	writeJSON(w, map[string]any{"business": name, "nodes": nodes})
 }
 
-// handleBusinessKPIFilterGet returns the stored card allowlists for a business.
+// handleBusinessKPIFilterGet returns the stored card allowlists and selected
+// KPI metrics for a business.
 func (c *Center) handleBusinessKPIFilterGet(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !c.businessExists(name) {
@@ -102,11 +103,19 @@ func (c *Center) handleBusinessKPIFilterGet(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "query kpi filter: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]any{"business": name, "filters": filters})
+	metrics, err := c.kpi.MetricFilter(name)
+	if err != nil {
+		http.Error(w, "query kpi metric filter: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{
+		"business": name, "filters": filters,
+		"metrics": metrics, "metric_options": allKPIMetricNames(),
+	})
 }
 
-// handleBusinessKPIFilterSet replaces one node's card allowlist. An empty devices
-// list removes the filter (all cards on that node are allowed).
+// handleBusinessKPIFilterSet replaces one node's card allowlist and/or the
+// business-wide selected KPI metrics.
 func (c *Center) handleBusinessKPIFilterSet(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !c.businessExists(name) {
@@ -118,35 +127,59 @@ func (c *Center) handleBusinessKPIFilterSet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		Node      string `json:"node"`
-		Devices   []int  `json:"devices"`
-		FilterAll bool   `json:"filter_all"`
+		Node      string    `json:"node"`
+		Devices   []int     `json:"devices"`
+		FilterAll bool      `json:"filter_all"`
+		Metrics   *[]string `json:"metrics"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		http.Error(w, `invalid body: {"node","devices":[0,1,...]}`, http.StatusBadRequest)
+		http.Error(w, `invalid body: {"node","devices":[0,1,...],"metrics":["power",...]}`, http.StatusBadRequest)
 		return
 	}
 	req.Node = strings.TrimSpace(req.Node)
-	if req.Node == "" {
-		http.Error(w, "node is required", http.StatusBadRequest)
+	if req.Node == "" && req.Metrics == nil {
+		http.Error(w, "node or metrics is required", http.StatusBadRequest)
 		return
 	}
-	for _, device := range req.Devices {
-		if device < 0 {
-			http.Error(w, "devices must be non-negative", http.StatusBadRequest)
+	if req.Metrics != nil {
+		if err := validateKPIMetricSelection(*req.Metrics); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if err := c.kpi.SetMetricFilter(name, *req.Metrics); err != nil {
+			http.Error(w, "store kpi metric filter: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if c.kpiDet != nil {
+			c.kpiDet.resetState(name)
+		}
 	}
-	if err := c.kpi.SetFilter(name, req.Node, req.Devices, req.FilterAll); err != nil {
-		http.Error(w, "store kpi filter: "+err.Error(), http.StatusInternalServerError)
-		return
+	if req.Node != "" {
+		for _, device := range req.Devices {
+			if device < 0 {
+				http.Error(w, "devices must be non-negative", http.StatusBadRequest)
+				return
+			}
+		}
+		if err := c.kpi.SetFilter(name, req.Node, req.Devices, req.FilterAll); err != nil {
+			http.Error(w, "store kpi filter: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 	}
 	filters, err := c.kpi.Filters(name)
 	if err != nil {
 		http.Error(w, "query kpi filter: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]any{"business": name, "filters": filters})
+	metrics, err := c.kpi.MetricFilter(name)
+	if err != nil {
+		http.Error(w, "query kpi metric filter: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{
+		"business": name, "filters": filters,
+		"metrics": metrics, "metric_options": allKPIMetricNames(),
+	})
 }
 
 // kpiNodeLabel annotates a daemon-reported hostname with its daemon identity so
