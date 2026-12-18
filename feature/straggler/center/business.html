@@ -774,7 +774,6 @@ function renderKPIDetail(d, ts) {
   anomalies.forEach(a => {
     const tr = document.createElement('tr');
     const status = a.status || (debugOn ? 'ok' : 'anomaly');
-    if (status === 'anomaly') tr.classList.add('bad-row');
     const unavailable = status === 'missing' || status === 'skipped';
     const cells = [
       timeFmt(a.ts * 1000),
