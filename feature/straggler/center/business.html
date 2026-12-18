@@ -33,8 +33,6 @@
   #kpiRangeWrap label { display:inline-flex; align-items:center; gap:6px; font-size:13px; white-space:nowrap; }
   select { border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:13px; background:var(--card); color:var(--text); }
   .interval-form { display:flex; align-items:center; gap:8px; font-size:13px; margin-top:12px; }
-  .kpi-interval-form { display:grid; grid-template-columns:minmax(0,1fr) 96px; align-items:center; gap:8px; font-size:13px; margin-top:12px; }
-  .kpi-interval-form label { white-space:nowrap; }
   .th-grid { display:grid; grid-template-columns:128px 110px 1fr; gap:8px 10px; align-items:center; font-size:13px; }
   .th-grid label { color:var(--muted); }
   .th-grid input { width:100%; }
@@ -115,8 +113,7 @@
         <dl class="kv">
           <dt>Profiler 检测周期</dt><dd id="vInterval">—</dd>
           <dt>中心触发迭代数</dt><dd id="vIterations">—</dd>
-          <dt>KPI 上报周期（第一级）</dt><dd id="vKPIReportInterval">—</dd>
-          <dt>KPI 检测周期（第二级）</dt><dd id="vKPIDetectInterval">—</dd>
+          <dt>KPI 检测周期</dt><dd id="vKPIInterval">—</dd>
           <dt>阈值</dt><dd id="vThresholds">—</dd>
           <dt>已运行周期</dt><dd id="vTotal">—</dd>
           <dt>失败周期</dt><dd id="vFailed">—</dd>
@@ -148,18 +145,12 @@
           <input id="iterationsInput" type="number" min="1">
           <button id="btnIterations">设置</button>
         </div>
-        <div class="kpi-interval-form">
-          <label for="kpiReportIntervalInput">KPI 上报周期（第一级，秒）:</label>
-          <input id="kpiReportIntervalInput" type="number" min="5" max="86400">
-        </div>
-        <div class="kpi-interval-form">
-          <label for="kpiIntervalInput">KPI 检测周期（第二级，秒）:</label>
+        <div class="interval-form">
+          KPI 检测周期(秒):
           <input id="kpiIntervalInput" type="number" min="5" max="86400">
+          <button id="btnKPIInterval">设置</button>
         </div>
-        <div class="controls" style="margin-top:8px;">
-          <button id="btnKPIInterval">设置 KPI 周期</button>
-        </div>
-        <div class="muted" style="margin-top:4px;font-size:11px;">第一级必须是第二级的整数倍；检测按第二级执行，某个设备某指标只有在第一级内所有第二级检测都异常时才上报异常。</div>
+        <div class="muted" style="margin-top:4px;font-size:11px;">某设备某指标需连续 5 次 active 检测异常才写入报告并触发 profiler；正常、not_active、unknown 或缺失会清零连续计数。</div>
       </div>
     </div>
 
@@ -243,7 +234,7 @@
         <span id="kpiRangeHint" class="muted"></span>
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
           <input type="checkbox" id="kpiDebug" onchange="loadKPIDetail(selectedKPIts)">
-          Debug：显示全部设备 / 指标 / L2 子检测
+          Debug：显示全部设备 / 指标
         </label>
       </div>
       <div id="profilerHistWrap" style="overflow:auto; max-height:36vh;">
@@ -313,7 +304,6 @@ let latestDefaults = {};
 let latestKPIK = null;
 let latestProfilerCycles = [];
 let latestKPIIntervalSec = 60;
-let latestKPIReportIntervalSec = 60;
 let latestMinIntervalSec = 300;
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
@@ -386,12 +376,9 @@ function renderStatus(b) {
   $('title').textContent = '业务控制台 · ' + b.name;
   $('vInterval').textContent = b.interval_sec != null ? b.interval_sec + ' s' : '—';
   $('vIterations').textContent = b.iterations != null ? b.iterations : '—';
-  const kpiDetectSec = b.kpi_interval_sec || 60;
-  const kpiReportSec = b.kpi_report_interval_sec || kpiDetectSec;
-  $('vKPIReportInterval').textContent = kpiReportSec + ' s';
-  $('vKPIDetectInterval').textContent = kpiDetectSec + ' s';
-  latestKPIIntervalSec = kpiDetectSec;
-  latestKPIReportIntervalSec = kpiReportSec;
+  const kpiSec = b.kpi_interval_sec || 60;
+  $('vKPIInterval').textContent = kpiSec + ' s';
+  latestKPIIntervalSec = kpiSec;
   $('kpiStepHint').textContent = '粒度 ' + latestKPIIntervalSec + 's';
   const th = b.thresholds || {};
   $('vThresholds').textContent = th.cal != null
@@ -415,7 +402,6 @@ function renderStatus(b) {
   $('vIntervalWarning').textContent = b.interval_warning || 'ok';
   if (!$('intervalInput').value) $('intervalInput').value = b.interval_sec || 600;
   if (!$('iterationsInput').value) $('iterationsInput').value = b.iterations || 3;
-  if (!$('kpiReportIntervalInput').value) $('kpiReportIntervalInput').value = latestKPIReportIntervalSec;
   if (!$('kpiIntervalInput').value) $('kpiIntervalInput').value = latestKPIIntervalSec;
   $('btnPause').disabled = b.paused;
   $('btnStart').disabled = !b.paused;
@@ -779,10 +765,7 @@ function kpiClustersNode(a) {
 
 function renderKPIDetail(d, ts) {
   const debugOn = !!($('kpiDebug') && $('kpiDebug').checked);
-  const l2Anomalies = Array.isArray(d.l2_anomalies) ? d.l2_anomalies : null;
-  const anomalies = debugOn
-    ? (d.debug || [])
-    : (l2Anomalies !== null ? l2Anomalies : (d.anomalies || []));
+  const anomalies = debugOn ? (d.debug || []) : (d.anomalies || []);
   const bandLow = d.band_low != null ? d.band_low : 0.7;
   const bandHigh = d.band_high != null ? d.band_high : 1.3;
   const kMode = d.kpi_kmeans_k === 2 ? 2 : 0;
@@ -1146,20 +1129,11 @@ $('btnIterations').onclick = async () => {
   } catch (e) { toast('操作失败：' + e.message, false); }
 };
 $('btnKPIInterval').onclick = async () => {
-  const report = parseInt($('kpiReportIntervalInput').value, 10);
-  const detect = parseInt($('kpiIntervalInput').value, 10);
-  if (!detect || detect < 5 || detect > 86400) { toast('KPI 检测周期（第二级）需在 [5, 86400] 秒之间', false); return; }
-  if (!report || report < 5 || report > 86400) { toast('KPI 上报周期（第一级）需在 [5, 86400] 秒之间', false); return; }
-  if (report < detect || report % detect !== 0) {
-    toast('KPI 上报周期（第一级）必须是检测周期（第二级）的整数倍', false);
-    return;
-  }
+  const v = parseInt($('kpiIntervalInput').value, 10);
+  if (!v || v < 5 || v > 86400) { toast('KPI 检测周期需在 [5, 86400] 秒之间', false); return; }
   try {
-    await post('/center/business/' + encodeURIComponent(BIZ) + '/kpi_interval', {
-      interval_sec: detect,
-      report_interval_sec: report,
-    });
-    toast('KPI 上报/检测周期已更新', true);
+    await post('/center/business/' + encodeURIComponent(BIZ) + '/kpi_interval', { interval_sec: v });
+    toast('KPI 检测周期已更新', true);
     setTimeout(refresh, 400);
   } catch(e) { toast('操作失败：' + e.message, false); }
 };

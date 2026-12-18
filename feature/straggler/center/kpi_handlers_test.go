@@ -243,7 +243,7 @@ func TestKPIConsoleEndpoint(t *testing.T) {
 	}
 }
 
-func TestKPIConsoleEndpointReturnsL2DetailAnomalies(t *testing.T) {
+func TestKPIConsoleEndpointDebugReturnsAllRowsAndLoadState(t *testing.T) {
 	c := newKPITestCenter(t)
 	if err := c.kpi.InsertDetectRun(kpiDetectRun{
 		Business: "biz", Node: "node-a", Ts: 100, Devices: 1, Anomalies: 0,
@@ -251,8 +251,8 @@ func TestKPIConsoleEndpointReturnsL2DetailAnomalies(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := c.kpi.InsertDebugDetails("biz", "node-a", 100, []kpiDebugRow{
-		{Ts: 90, Node: "node-a", Device: 0, Metric: "power", Kind: "space", Value: 100, Status: "ok"},
-		{Ts: 91, Node: "node-a", Device: 0, Metric: "power", Kind: "space", Value: 1000, Center: 100, Ratio: 10, Status: "anomaly"},
+		{Ts: 100, Node: "node-a", Device: 0, Metric: "power", Kind: "space", Value: 100, Status: "ok", LoadState: "active"},
+		{Ts: 100, Node: "node-a", Device: 0, Metric: "aicore_util", Kind: "space", Value: 50, Status: "anomaly", LoadState: "not_active"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -261,21 +261,14 @@ func TestKPIConsoleEndpointReturnsL2DetailAnomalies(t *testing.T) {
 		t.Fatalf("console kpi status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 	var resp struct {
-		Anomalies   []kpiAnomaly  `json:"anomalies"`
-		L2Anomalies []kpiDebugRow `json:"l2_anomalies"`
-		Debug       []kpiDebugRow `json:"debug"`
+		Anomalies []kpiAnomaly  `json:"anomalies"`
+		Debug     []kpiDebugRow `json:"debug"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Anomalies) != 0 {
-		t.Fatalf("final L1 anomalies = %d, want 0", len(resp.Anomalies))
-	}
-	if len(resp.L2Anomalies) != 1 || resp.L2Anomalies[0].Ts != 91 || resp.L2Anomalies[0].Status != "anomaly" {
-		t.Fatalf("L2 anomalies = %+v, want one anomaly at L2 ts=91", resp.L2Anomalies)
-	}
-	if len(resp.Debug) != 0 {
-		t.Fatalf("debug rows without debug=1 = %d, want 0", len(resp.Debug))
+	if len(resp.Anomalies) != 0 || len(resp.Debug) != 0 {
+		t.Fatalf("non-debug response anomalies/debug = %d/%d, want 0/0", len(resp.Anomalies), len(resp.Debug))
 	}
 
 	rr = serveCenter(c, http.MethodGet, "/center/business/biz/console/kpi?ts=100&debug=1", "", nil)
@@ -288,8 +281,12 @@ func TestKPIConsoleEndpointReturnsL2DetailAnomalies(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &dbgResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(dbgResp.Debug) != 2 {
-		t.Fatalf("debug rows = %d, want 2", len(dbgResp.Debug))
+	byMetric := map[string]kpiDebugRow{}
+	for _, row := range dbgResp.Debug {
+		byMetric[row.Metric] = row
+	}
+	if len(dbgResp.Debug) != 2 || byMetric["power"].LoadState != "active" || byMetric["aicore_util"].LoadState != "not_active" {
+		t.Fatalf("debug rows = %+v, want 2 rows with active/not_active load_state", dbgResp.Debug)
 	}
 }
 
@@ -327,22 +324,17 @@ func TestBusinessKPIIntervalAPI(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("set kpi interval status = %d, body = %s", rr.Code, rr.Body.String())
 	}
-	if c.biz["biz"].KPIDetectIntervalSec != 5 || c.biz["biz"].KPIReportIntervalSec != 5 {
-		t.Errorf("business kpi intervals = %d/%d, want 5/5 (legacy single interval)", c.biz["biz"].KPIDetectIntervalSec, c.biz["biz"].KPIReportIntervalSec)
+	if c.biz["biz"].KPIDetectIntervalSec != 5 {
+		t.Errorf("business kpi interval = %d, want 5", c.biz["biz"].KPIDetectIntervalSec)
 	}
+	// Legacy payloads that still carry report_interval_sec must keep working;
+	// the report period is ignored now that detection is single-level.
 	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_interval", `{"interval_sec":10,"report_interval_sec":30}`, nil)
 	if rr.Code != http.StatusOK {
-		t.Fatalf("set two-level kpi intervals status = %d, body = %s", rr.Code, rr.Body.String())
+		t.Fatalf("set kpi interval with legacy report field status = %d, body = %s", rr.Code, rr.Body.String())
 	}
-	if c.biz["biz"].KPIDetectIntervalSec != 10 || c.biz["biz"].KPIReportIntervalSec != 30 {
-		t.Errorf("business kpi intervals = %d/%d, want 10/30", c.biz["biz"].KPIDetectIntervalSec, c.biz["biz"].KPIReportIntervalSec)
-	}
-	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_interval", `{"interval_sec":10,"report_interval_sec":25}`, nil)
-	if rr.Code != http.StatusBadRequest {
-		t.Errorf("non-divisible intervals status = %d, want 400", rr.Code)
-	}
-	if c.biz["biz"].KPIDetectIntervalSec != 10 || c.biz["biz"].KPIReportIntervalSec != 30 {
-		t.Errorf("rejected update changed intervals to %d/%d", c.biz["biz"].KPIDetectIntervalSec, c.biz["biz"].KPIReportIntervalSec)
+	if c.biz["biz"].KPIDetectIntervalSec != 10 {
+		t.Errorf("business kpi interval = %d, want 10", c.biz["biz"].KPIDetectIntervalSec)
 	}
 	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_interval", `{"interval_sec":1}`, nil)
 	if rr.Code != http.StatusBadRequest {
@@ -350,7 +342,7 @@ func TestBusinessKPIIntervalAPI(t *testing.T) {
 	}
 }
 
-func TestAddBusinessTwoLevelKPIIntervalsAPI(t *testing.T) {
+func TestAddBusinessKPIIntervalAPI(t *testing.T) {
 	c := newKPITestCenter(t)
 	rr := serveCenter(c, http.MethodPost, "/center/business",
 		`{"name":"b2","interval_sec":600,"kpi_interval_sec":60,"kpi_report_interval_sec":300}`, nil)
@@ -358,21 +350,21 @@ func TestAddBusinessTwoLevelKPIIntervalsAPI(t *testing.T) {
 		t.Fatalf("add business status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 	b := c.biz["b2"]
-	if b == nil || b.KPIDetectIntervalSec != 60 || b.KPIReportIntervalSec != 300 {
-		t.Fatalf("added business intervals = %+v, want detect=60 report=300", b)
+	if b == nil || b.KPIDetectIntervalSec != 60 {
+		t.Fatalf("added business kpi interval = %+v, want 60", b)
 	}
 	rr = serveCenter(c, http.MethodPost, "/center/business",
-		`{"name":"b3","interval_sec":600,"kpi_interval_sec":60,"kpi_report_interval_sec":90}`, nil)
+		`{"name":"b3","interval_sec":600,"kpi_interval_sec":1}`, nil)
 	if rr.Code != http.StatusBadRequest {
-		t.Fatalf("non-divisible add business status = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
+		t.Fatalf("invalid add business KPI interval status = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
 	}
 	rr = serveCenter(c, http.MethodPost, "/center/business",
 		`{"name":"b4","interval_sec":600,"kpi_interval_sec":60}`, nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("legacy add business status = %d, body = %s", rr.Code, rr.Body.String())
 	}
-	if b := c.biz["b4"]; b == nil || b.KPIDetectIntervalSec != 60 || b.KPIReportIntervalSec != 60 {
-		t.Fatalf("legacy added business intervals = %+v, want detect=60 report=60", b)
+	if b := c.biz["b4"]; b == nil || b.KPIDetectIntervalSec != 60 {
+		t.Fatalf("legacy added business kpi interval = %+v, want 60", b)
 	}
 }
 

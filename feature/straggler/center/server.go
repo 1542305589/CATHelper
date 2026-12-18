@@ -152,7 +152,7 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 		warning = fmt.Sprintf("interval_sec %d below current minimum %d (report_timeout + 120s)", b.IntervalSec, minInterval)
 	}
 	bandLow, bandHigh := b.NormalizedKPIBand()
-	kpiDetect, kpiReport := kpiBusinessIntervals(b, c.cfg.KPIDetectInterval)
+	kpiInterval := kpiBusinessInterval(b, c.cfg.KPIDetectInterval)
 	bs := businessStatus{
 		Name:                   b.Name,
 		IntervalSec:            b.IntervalSec,
@@ -161,8 +161,8 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 		ReportTimeoutSec:       timeout,
 		MinIntervalSec:         minInterval,
 		IntervalWarning:        warning,
-		KPIDetectIntervalSec:   int64(kpiDetect.Seconds()),
-		KPIReportIntervalSec:   int64(kpiReport.Seconds()),
+		KPIDetectIntervalSec:   int64(kpiInterval.Seconds()),
+		KPIReportIntervalSec:   int64(kpiInterval.Seconds()),
 		KPIBandLow:             bandLow,
 		KPIBandHigh:            bandHigh,
 		KPIKMeansK:             b.NormalizedKPIKMeansK(),
@@ -218,9 +218,6 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 	if req.KPIDetectIntervalSec <= 0 {
 		req.KPIDetectIntervalSec = firstPositiveInt64(req.DetectIntervalSec, req.KPIDetectAliasSec)
 	}
-	if req.KPIReportIntervalSec <= 0 {
-		req.KPIReportIntervalSec = req.ReportIntervalSec
-	}
 	if req.KPIDetectIntervalSec <= 0 {
 		defaultDetect := c.cfg.KPIDetectInterval
 		if defaultDetect < 5*time.Second {
@@ -228,11 +225,7 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		}
 		req.KPIDetectIntervalSec = int64(defaultDetect.Seconds())
 	}
-	if req.KPIReportIntervalSec <= 0 {
-		// Legacy callers only send one interval; keep the old single-level cadence.
-		req.KPIReportIntervalSec = req.KPIDetectIntervalSec
-	}
-	if err := validateKPIIntervalPair(req.KPIDetectIntervalSec, req.KPIReportIntervalSec); err != nil {
+	if err := validateKPIIntervalSec(req.KPIDetectIntervalSec); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -245,7 +238,7 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 	b := &Business{
 		Name: req.Name, IntervalSec: req.IntervalSec,
 		KPIDetectIntervalSec: req.KPIDetectIntervalSec,
-		KPIReportIntervalSec: req.KPIReportIntervalSec,
+		KPIReportIntervalSec: req.KPIDetectIntervalSec, // deprecated compatibility mirror
 		Iterations:           defaultBusinessIterations, Daemons: req.Daemons,
 	}
 	if b.Daemons == nil {

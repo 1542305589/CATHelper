@@ -23,6 +23,7 @@ const (
 	kpiSampleRetention       = 48 * time.Hour
 	kpiAnomalyRetention      = 30 * 24 * time.Hour
 	vllmMetricsRetention     = 7 * 24 * time.Hour
+	kpiAnomalyPersistCount   = 5 // consecutive active+anomalous cycles before reporting/triggering
 )
 
 // kpiMetricSpec defines one detected metric. absolute=true means |z| > n is
@@ -57,30 +58,15 @@ type kpiDetector struct {
 	logf    func(format string, args ...any)
 
 	mu           sync.Mutex
-	lastDetected map[string]int64        // business|node -> last detection ts
-	windows      map[string]*kpiL1Window // business -> in-progress L1 accumulation window
-	now          func() time.Time        // injectable clock for tests
+	lastDetected map[string]int64                    // business|node -> last detection ts
+	streaks      map[string]map[string]*kpiKeyStreak // business|node -> device|metric -> consecutive state
+	now          func() time.Time                    // injectable clock for tests
 }
 
-// kpiL1Window accumulates L2 sub-runs until one L1 reporting window completes.
-// L2 runs are still executed every kpi_interval_sec, but only after all
-// kpi_report_interval_sec/kpi_interval_sec sub-runs does the detector emit L1
-// records/anomalies.
-type kpiL1Window struct {
-	Start   int64
-	Target  int
-	SubRuns int
-	Nodes   map[string]*kpiL1Node
-}
-
-type kpiL1Node struct {
-	AnomalyCount         map[string]int // device|metric -> number of active+L2-anomalous sub-runs
-	LastDebug            []kpiDebugRow  // latest sub-run's per-device/metric debug rows
-	AllDebug             []kpiDebugRow  // every L2 sub-run's debug rows, kept for L1 debug detail
-	LastDevices          int
-	LastReferenceInvalid bool
-	SubRuns              int    // number of L2 sub-runs in which this node was actually evaluated
-	AggLoadState         string // strict load state across all L2 sub-runs (active only if every sub-run active)
+// kpiKeyStreak is the consecutive anomaly state for one (node, device, metric).
+type kpiKeyStreak struct {
+	Streak    int
+	Triggered bool // profiler already triggered in this consecutive-anomaly episode
 }
 
 func newKPIDetector(store *kpiStore, metrics *metricsStore, logf func(format string, args ...any)) *kpiDetector {
@@ -89,7 +75,7 @@ func newKPIDetector(store *kpiStore, metrics *metricsStore, logf func(format str
 		metrics:      metrics,
 		logf:         logf,
 		lastDetected: make(map[string]int64),
-		windows:      make(map[string]*kpiL1Window),
+		streaks:      make(map[string]map[string]*kpiKeyStreak),
 		now:          time.Now,
 	}
 }
@@ -101,42 +87,52 @@ func (d *kpiDetector) currentTime() time.Time {
 	return time.Now()
 }
 
-func (d *kpiDetector) resetWindow(business string) {
+func (d *kpiDetector) resetNodeStreaks(nodeKey string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	delete(d.windows, business)
+	delete(d.streaks, nodeKey)
+}
+
+func (d *kpiDetector) resetState(business string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for nodeKey := range d.streaks {
+		if len(nodeKey) > len(business) && nodeKey[:len(business)+1] == business+"|" {
+			delete(d.streaks, nodeKey)
+		}
+	}
 }
 
 func (d *kpiDetector) dropBusiness(business string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	delete(d.windows, business)
 	for key := range d.lastDetected {
 		if len(key) > len(business) && key[:len(business)+1] == business+"|" {
 			delete(d.lastDetected, key)
 		}
 	}
+	for nodeKey := range d.streaks {
+		if len(nodeKey) > len(business) && nodeKey[:len(business)+1] == business+"|" {
+			delete(d.streaks, nodeKey)
+		}
+	}
 }
 
-// kpiCycleResult is one business detection cycle's outcome. Reported is true
-// only when an L1 reporting window completed (so L2 sub-runs do not advance the
-// anomaly streak or write KPI records).
+// kpiCycleResult is one single-level KPI detection cycle's outcome.
 type kpiCycleResult struct {
-	Detected    bool
-	Reported    bool
-	RealAnomaly bool
-	LoadState   string
+	Detected        bool
+	TriggerProfiler bool // a key reached the consecutive-anomaly threshold this cycle
+	LoadState       string
 }
 
 type kpiDueBusiness struct {
-	name           string
-	interval       time.Duration
-	reportInterval time.Duration
-	bandLow        float64
-	bandHigh       float64
-	kmeansK        int
-	ns             KPINSigma
-	refAdmitRatio  float64
+	name          string
+	interval      time.Duration
+	bandLow       float64
+	bandHigh      float64
+	kmeansK       int
+	ns            KPINSigma
+	refAdmitRatio float64
 }
 
 func (c *Center) kpiRetentionLoop(ctx context.Context) {
@@ -178,15 +174,14 @@ func (c *Center) kpiDetectLoop(ctx context.Context) {
 			for _, due := range c.dueKPIBusinesses(now) {
 				go func(due kpiDueBusiness) {
 					defer c.finishKPIDetection(due.name, due.interval)
-					res, err := c.kpiDet.runForBusiness(due.name, due.interval, due.reportInterval, due.bandLow, due.bandHigh, due.kmeansK, due.ns, due.refAdmitRatio)
+					res, err := c.kpiDet.runForBusiness(due.name, due.interval, due.bandLow, due.bandHigh, due.kmeansK, due.ns, due.refAdmitRatio)
 					if err != nil {
 						c.logf("KPI detection: business=%s: %v", due.name, err)
 						return
 					}
-					if !res.Reported {
-						return
+					if res.TriggerProfiler {
+						c.triggerKPIProfiler(due.name)
 					}
-					c.recordKPIAnomaly(due.name, res.RealAnomaly, res.LoadState)
 				}(due)
 			}
 		}
@@ -199,7 +194,7 @@ func (c *Center) dueKPIBusinesses(now time.Time) []kpiDueBusiness {
 	out := make([]kpiDueBusiness, 0, len(c.biz))
 	changed := false
 	for name, b := range c.biz {
-		interval, reportInterval := kpiBusinessIntervals(b, c.cfg.KPIDetectInterval)
+		interval := kpiBusinessInterval(b, c.cfg.KPIDetectInterval)
 		if b.NextKPIDetect.IsZero() {
 			b.NextKPIDetect = nextKPIBoundary(now, interval)
 			changed = true
@@ -209,7 +204,7 @@ func (c *Center) dueKPIBusinesses(now time.Time) []kpiDueBusiness {
 		}
 		b.kpiDetecting = true
 		low, high := b.NormalizedKPIBand()
-		out = append(out, kpiDueBusiness{name: name, interval: interval, reportInterval: reportInterval, bandLow: low, bandHigh: high, kmeansK: b.NormalizedKPIKMeansK(), ns: b.KPINSigma.Normalized(), refAdmitRatio: b.NormalizedKPIReferenceAdmitRatio()})
+		out = append(out, kpiDueBusiness{name: name, interval: interval, bandLow: low, bandHigh: high, kmeansK: b.NormalizedKPIKMeansK(), ns: b.KPINSigma.Normalized(), refAdmitRatio: b.NormalizedKPIReferenceAdmitRatio()})
 	}
 	if changed {
 		c.save()
@@ -227,8 +222,8 @@ func (c *Center) finishKPIDetection(name string, interval time.Duration) {
 	c.mu.Unlock()
 }
 
-// nextKPIBoundary returns the next wall-clock multiple of interval, so L2
-// detections (and therefore L1 buckets) stay on whole-second period boundaries.
+// nextKPIBoundary returns the next wall-clock multiple of interval, so KPI
+// detections stay on whole-second period boundaries.
 func nextKPIBoundary(now time.Time, interval time.Duration) time.Time {
 	sec := int64(interval / time.Second)
 	if sec <= 0 {
@@ -237,56 +232,28 @@ func nextKPIBoundary(now time.Time, interval time.Duration) time.Time {
 	return time.Unix((now.Unix()/sec+1)*sec, 0)
 }
 
-// kpiBusinessIntervals returns (L2 detect, L1 report). Legacy/zero report
-// intervals fall back to L1=L2, preserving the old single-level cadence.
-func kpiBusinessIntervals(b *Business, def time.Duration) (detect, report time.Duration) {
-	detect = def
-	if detect < 5*time.Second {
-		detect = defaultKPIDetectInterval
-	}
-	if b != nil && b.KPIDetectIntervalSec >= 5 {
-		detect = time.Duration(b.KPIDetectIntervalSec) * time.Second
-	}
-	report = detect
-	if b != nil && b.KPIReportIntervalSec >= 5 {
-		report = time.Duration(b.KPIReportIntervalSec) * time.Second
-	}
-	if report < detect || report%detect != 0 {
-		report = detect
-	}
-	return detect, report
-}
-
-// kpiBusinessInterval returns only the L2 detect interval (kept for callers
-// that predate the two-level cadence).
+// kpiBusinessInterval returns the business's single KPI detection interval.
 func kpiBusinessInterval(b *Business, def time.Duration) time.Duration {
-	detect, _ := kpiBusinessIntervals(b, def)
-	return detect
+	if b != nil && b.KPIDetectIntervalSec >= 5 {
+		return time.Duration(b.KPIDetectIntervalSec) * time.Second
+	}
+	if def >= 5 {
+		return def
+	}
+	return defaultKPIDetectInterval
 }
 
-func (d *kpiDetector) runForBusiness(business string, interval, reportInterval time.Duration, bandLow, bandHigh float64, kmeansK int, ns KPINSigma, refAdmitRatio float64) (kpiCycleResult, error) {
+func (d *kpiDetector) runForBusiness(business string, interval time.Duration, bandLow, bandHigh float64, kmeansK int, ns KPINSigma, refAdmitRatio float64) (kpiCycleResult, error) {
 	var res kpiCycleResult
 	nowUnix := d.currentTime().Unix()
-	detectSec := int64(interval.Seconds())
-	if detectSec < 5 {
+	windowSec := int64(interval.Seconds())
+	if windowSec < 5 {
 		interval = defaultKPIDetectInterval
-		detectSec = int64(interval.Seconds())
+		windowSec = int64(interval.Seconds())
 	}
-	reportSec := int64(reportInterval.Seconds())
-	if reportSec < detectSec || reportSec%detectSec != 0 {
-		reportSec = detectSec
-	}
-	targetRuns := int(reportSec / detectSec)
-	if targetRuns < 1 {
-		targetRuns = 1
-	}
-	// L1 windows are aligned to wall-clock buckets; the record timestamp is the
-	// window end (the L1 reporting time). An incomplete bucket is discarded when
-	// the next bucket starts, so missing L2 sub-runs can never be reported as
-	// anomalies. After a completed window, fast successive runs continue with
-	// the next logical L1 window instead of being dropped if the wall-clock
-	// bucket has not advanced yet.
-	bucketStart := nowUnix - nowUnix%reportSec
+	// Single-level cycles use a normalized wall-clock cycle boundary for
+	// history/debug timestamps so all rows in one cycle share the same time.
+	cycleEnd := nowUnix - nowUnix%windowSec
 
 	load := loadSnapshot{}
 	if d.metrics != nil {
@@ -305,59 +272,39 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 		byNode[f.Node] = f
 	}
 
-	var l1End int64
-	d.mu.Lock()
-	win := d.windows[business]
-	if win == nil || win.Target != targetRuns {
-		win = &kpiL1Window{Start: bucketStart, Target: targetRuns, Nodes: make(map[string]*kpiL1Node)}
-		d.windows[business] = win
-	} else if win.SubRuns >= win.Target {
-		nextStart := win.Start + reportSec
-		if bucketStart > nextStart {
-			nextStart = bucketStart
-		}
-		win = &kpiL1Window{Start: nextStart, Target: targetRuns, Nodes: make(map[string]*kpiL1Node)}
-		d.windows[business] = win
-	} else if bucketStart > win.Start {
-		// Wall clock entered a newer L1 bucket while the previous window was
-		// incomplete; discard that partial window and align to the new bucket.
-		win = &kpiL1Window{Start: bucketStart, Target: targetRuns, Nodes: make(map[string]*kpiL1Node)}
-		d.windows[business] = win
-	}
-	win.SubRuns++
-	windowSubRuns := win.SubRuns
-	finalize := windowSubRuns == win.Target
-	l1End = win.Start + reportSec
-	l2End := win.Start + int64(windowSubRuns)*detectSec
-	d.mu.Unlock()
-
 	for node, devices := range nodes {
+		nodeKey := kpiNodeKey(business, node)
 		latest, err := d.store.LatestSampleTs(business, node)
 		if err != nil {
 			d.logf("KPI detection: latest ts %s/%s: %v", business, node, err)
+			d.resetNodeStreaks(nodeKey)
 			continue
 		}
 		if latest == 0 || latest <= d.lastRun(business, node) {
+			d.resetNodeStreaks(nodeKey)
 			continue
 		}
 		d.setLastRun(business, node, latest)
-		windowSec := detectSec
 		since := latest - windowSec
 		filter := byNode[node]
 		if filter.FilterAll {
+			d.resetNodeStreaks(nodeKey)
 			continue
 		}
 		allowed := filterDevices(devices, filter.Devices)
 		if len(allowed) == 0 {
+			d.resetNodeStreaks(nodeKey)
 			continue
 		}
 		samples, err := d.store.RecentSamples(business, node, since)
 		if err != nil {
 			d.logf("KPI detection: recent samples %s/%s: %v", business, node, err)
+			d.resetNodeStreaks(nodeKey)
 			continue
 		}
 		current := aggregateCurrent(samples, allowed)
 		if len(current) == 0 {
+			d.resetNodeStreaks(nodeKey)
 			continue
 		}
 		utilValues := make([]float64, 0, len(current))
@@ -368,12 +315,13 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 		}
 		activeLoad := loadSnapshot{}
 		if d.metrics != nil {
-			// Strict L2 active gate: every known DP engine must have
-			// running >= 1 across all /metrics samples inside the same
-			// backward L2 window used for the KPI samples ([latest-L2, latest]).
+			// Strict active gate: every DP engine must have running >= 1
+			// throughout the same backward detection window as the KPI samples.
 			activeLoad = d.metrics.WindowSnapshot(business, since, latest)
 		}
 		nodeLoadState := classifyLoad(activeLoad, median(utilValues))
+		res.Detected = true
+		res.LoadState = mergeLoadState(res.LoadState, nodeLoadState)
 
 		// Space dimension only: per metric, cluster the current round's device
 		// values into baselines and flag values outside the 0.7-1.3 band. No
@@ -400,7 +348,7 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 			}
 			for device, metrics := range current {
 				row := kpiDebugRow{
-					Ts: l2End, Node: node, Device: device, Metric: spec.name, Kind: "space",
+					Ts: cycleEnd, Node: node, Device: device, Metric: spec.name, Kind: "space",
 					BandLow: bandLow, BandHigh: bandHigh, LoadState: nodeLoadState,
 					Clusters: clusters,
 				}
@@ -425,74 +373,65 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 				debugRows = append(debugRows, row)
 			}
 		}
-
-		// Accumulate this L2 result into the L1 window; nothing is written to
-		// kpi_anomaly/kpi_debug_detail/kpi_detect_run until L1 completes.
-		// Only active L2 sub-runs can contribute to the L1 anomaly count: a
-		// device/metric must be anomalous in every L2 of the L1 window, and every
-		// one of those L2 sub-runs must be active.
-		acc := win.Nodes[node]
-		if acc == nil {
-			acc = &kpiL1Node{AnomalyCount: make(map[string]int)}
-			win.Nodes[node] = acc
-		}
-		acc.SubRuns++
-		acc.AggLoadState = mergeLoadStateAll(acc.AggLoadState, nodeLoadState)
-		if nodeLoadState == "active" {
-			for _, row := range debugRows {
-				if row.Status == "anomaly" {
-					acc.AnomalyCount[kpiDebugKey(row.Device, row.Metric)]++
-				}
-			}
-		}
-		acc.LastDebug = debugRows
-		acc.AllDebug = append(acc.AllDebug, debugRows...)
-		acc.LastDevices = len(current)
-		acc.LastReferenceInvalid = referenceInvalid
-	}
-
-	if !finalize {
-		return res, nil
-	}
-	res.Reported = true
-	res.Detected = len(win.Nodes) > 0
-	for node, acc := range win.Nodes {
-		nodeLoadState := acc.AggLoadState
-		if nodeLoadState == "" {
-			nodeLoadState = "unknown"
-		}
-		if acc.SubRuns < windowSubRuns {
-			// At least one L2 sub-run had no evaluation (missing data/filtered);
-			// it cannot be considered active for the whole L1 window.
-			nodeLoadState = mergeLoadStateAll(nodeLoadState, "unknown")
-		}
-		allSubRunsActive := nodeLoadState == "active" && acc.SubRuns == windowSubRuns
-
-		// Final L1 anomaly rows come from the last L2 sub-run, only when every
-		// sub-run was active and anomalous. Debug detail keeps every raw L2 row
-		// (including per-L2 anomalies/ok/missing/skipped).
-		anomalies := make([]kpiAnomaly, 0)
-		for i := range acc.LastDebug {
-			row := &acc.LastDebug[i]
-			if row.Status != "anomaly" {
-				continue
-			}
-			key := kpiDebugKey(row.Device, row.Metric)
-			if !allSubRunsActive || acc.AnomalyCount[key] != windowSubRuns {
-				continue
-			}
-			anomalies = append(anomalies, kpiAnomaly{
-				Business: business, Node: node, Device: row.Device, Ts: l1End,
-				Metric: row.Metric, Kind: row.Kind, Value: row.Value,
-				Median: row.Center, Center: row.Center, Ratio: row.Ratio,
-				BaselineCount: row.BaselineCount, Clusters: row.Clusters,
-			})
-		}
-		finalDebug := append([]kpiDebugRow(nil), acc.AllDebug...)
-		sortKPIDebugRows(finalDebug)
-		if err := d.store.InsertDebugDetails(business, node, l1End, finalDebug); err != nil {
+		sortKPIDebugRows(debugRows)
+		if err := d.store.InsertDebugDetails(business, node, cycleEnd, debugRows); err != nil {
 			d.logf("KPI debug detail %s/%s: %v", business, node, err)
 		}
+
+		// Consecutive anomaly persistence is per (node, device, metric): only
+		// active cycles count; normal/inactive/unknown/missing resets the streak.
+		// Once the streak reaches 5, keep writing the anomaly on every further
+		// anomalous cycle until recovery.
+		anomalies := make([]kpiAnomaly, 0)
+		triggerProfiler := false
+		if nodeLoadState == "active" {
+			d.mu.Lock()
+			nodeStreaks := d.streaks[nodeKey]
+			if nodeStreaks == nil {
+				nodeStreaks = make(map[string]*kpiKeyStreak)
+				d.streaks[nodeKey] = nodeStreaks
+			}
+			seen := make(map[string]bool, len(debugRows))
+			for i := range debugRows {
+				row := &debugRows[i]
+				key := kpiDebugKey(row.Device, row.Metric)
+				seen[key] = true
+				if row.Status != "anomaly" {
+					delete(nodeStreaks, key)
+					continue
+				}
+				st := nodeStreaks[key]
+				if st == nil {
+					st = &kpiKeyStreak{}
+					nodeStreaks[key] = st
+				}
+				st.Streak++
+				if st.Streak >= kpiAnomalyPersistCount {
+					if st.Streak == kpiAnomalyPersistCount && !st.Triggered {
+						st.Triggered = true
+						triggerProfiler = true
+					}
+					anomalies = append(anomalies, kpiAnomaly{
+						Business: business, Node: node, Device: row.Device, Ts: cycleEnd,
+						Metric: row.Metric, Kind: row.Kind, Value: row.Value,
+						Median: row.Center, Center: row.Center, Ratio: row.Ratio,
+						BaselineCount: row.BaselineCount, Clusters: row.Clusters,
+					})
+				}
+			}
+			for key := range nodeStreaks {
+				if !seen[key] {
+					delete(nodeStreaks, key)
+				}
+			}
+			d.mu.Unlock()
+		} else {
+			d.resetNodeStreaks(nodeKey)
+		}
+		if triggerProfiler {
+			res.TriggerProfiler = true
+		}
+
 		if len(anomalies) > 0 && refAdmitRatio > 0 {
 			admit := make(map[string]bool)
 			for i := range anomalies {
@@ -514,23 +453,17 @@ func (d *kpiDetector) runForBusiness(business string, interval, reportInterval t
 		for _, a := range anomalies {
 			flagged[a.Device] = true
 		}
-		res.LoadState = mergeLoadState(res.LoadState, nodeLoadState)
-		// Only L1 windows whose every L2 sub-run was active can count toward the
-		// profiler-trigger streak.
-		if allSubRunsActive && len(anomalies) > 0 {
-			res.RealAnomaly = true
-		}
 		if err := d.store.InsertDetectRun(kpiDetectRun{
-			Business: business, Node: node, Ts: l1End, Devices: acc.LastDevices,
+			Business: business, Node: node, Ts: cycleEnd, Devices: len(current),
 			Anomalies: len(anomalies), Flagged: len(flagged),
-			ReferenceInvalid: acc.LastReferenceInvalid,
+			ReferenceInvalid: referenceInvalid,
 			LoadState:        nodeLoadState, Reqs5m: load.Reqs5m, RunningP90: load.RunningP90,
 			LoadRatio: load.LoadRatio, MetricsFresh: load.Fresh,
 		}); err != nil {
 			d.logf("KPI detection: store run %s/%s: %v", business, node, err)
 		}
 		if len(anomalies) > 0 {
-			d.logf("KPI detection: %s/%s anomalies=%d devices=%d (L1 ts=%d, sub-runs=%d)", business, node, len(anomalies), len(flagged), l1End, windowSubRuns)
+			d.logf("KPI detection: %s/%s anomalies=%d devices=%d (ts=%d)", business, node, len(anomalies), len(flagged), cycleEnd)
 		}
 	}
 	if res.LoadState == "" {
@@ -543,8 +476,8 @@ func kpiDebugKey(device int, metric string) string {
 	return strconv.Itoa(device) + "|" + metric
 }
 
-// sortKPIDebugRows orders detail rows by L2 window end time, then node, device
-// and metric so all devices/metrics of one L2 sub-run are grouped together.
+// sortKPIDebugRows orders detail rows by cycle time, then node, device and
+// metric so all devices/metrics of one detection cycle are grouped together.
 func sortKPIDebugRows(rows []kpiDebugRow) {
 	sort.SliceStable(rows, func(i, j int) bool {
 		if rows[i].Ts != rows[j].Ts {
@@ -558,25 +491,6 @@ func sortKPIDebugRows(rows []kpiDebugRow) {
 		}
 		return rows[i].Metric < rows[j].Metric
 	})
-}
-
-// mergeLoadStateAll combines per-L2 load states inside one L1 window. Unlike
-// mergeLoadState (across nodes, where any active node makes the business
-// active), time aggregation is strict: active requires every L2 sub-run to be
-// active; otherwise unknown takes precedence over not_active.
-func mergeLoadStateAll(cur, next string) string {
-	switch {
-	case cur == "":
-		return next
-	case next == "":
-		return cur
-	case cur == "active" && next == "active":
-		return "active"
-	case cur == "unknown" || next == "unknown":
-		return "unknown"
-	default:
-		return "not_active"
-	}
 }
 
 // mergeLoadState combines per-node activity states for the business-level
@@ -810,22 +724,12 @@ func valuesToSlice(values map[int]float64) []float64 {
 	return out
 }
 
-// recordKPIAnomaly updates the per-business anomaly streak and triggers a
-// profiler run after three consecutive anomaly runs, with a 10-minute cooldown.
-func (c *Center) recordKPIAnomaly(business string, hadAnomaly bool, loadState string) {
+// triggerKPIProfiler triggers a KPI-initiated profiler round once per episode
+// when a (node, device, metric) reaches the consecutive anomaly threshold.
+func (c *Center) triggerKPIProfiler(business string) {
 	c.mu.Lock()
 	b := c.biz[business]
 	if b == nil {
-		c.mu.Unlock()
-		return
-	}
-	if !hadAnomaly || loadState != "active" {
-		b.kpiAnomalyStreak = 0
-		c.mu.Unlock()
-		return
-	}
-	b.kpiAnomalyStreak++
-	if b.kpiAnomalyStreak < 3 {
 		c.mu.Unlock()
 		return
 	}
@@ -833,8 +737,7 @@ func (c *Center) recordKPIAnomaly(business string, hadAnomaly bool, loadState st
 		c.mu.Unlock()
 		return
 	}
-	b.kpiAnomalyStreak = 0
 	c.mu.Unlock()
-	c.logf("business %s: 3 consecutive KPI anomaly runs; triggering profiler (cooldown 10m)", business)
+	c.logf("business %s: %d consecutive KPI anomalies; triggering profiler (cooldown 10m)", business, kpiAnomalyPersistCount)
 	go c.triggerBusinessFromKPI(b)
 }
