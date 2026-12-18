@@ -112,8 +112,16 @@ func TestKPIDetectorSpaceAnomalyAfterFiveConsecutiveRuns(t *testing.T) {
 			var count int
 			_ = c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_anomaly WHERE business='biz'`).Scan(&count)
 			if count != 0 {
-				t.Fatalf("cycle %d anomalies = %d, want 0 before threshold", i, count)
+				t.Fatalf("cycle %d persistent anomalies = %d, want 0 before threshold", i, count)
 			}
+		}
+		// History always records the raw single-cycle anomaly count.
+		var rawRunAnomalies int
+		if err := c.kpi.db.QueryRow(`SELECT anomalies FROM kpi_detect_run WHERE business='biz' AND ts = ?`, clock).Scan(&rawRunAnomalies); err != nil {
+			t.Fatal(err)
+		}
+		if rawRunAnomalies != 1 {
+			t.Fatalf("cycle %d run anomalies = %d, want raw single-cycle anomaly count 1", i, rawRunAnomalies)
 		}
 	}
 	if !res.TriggerProfiler {
@@ -281,13 +289,13 @@ func TestKPIDetectorConsecutiveAnomalyReporting(t *testing.T) {
 		t.Fatal(err)
 	}
 	if runAnomalies != 1 {
-		t.Fatalf("5th cycle run anomalies = %d, want 1", runAnomalies)
+		t.Fatalf("5th cycle run anomalies = %d, want raw single-cycle count 1", runAnomalies)
 	}
 	if err := c.kpi.db.QueryRow(`SELECT anomalies FROM kpi_detect_run WHERE business='biz' AND ts = ?`, base+30).Scan(&runAnomalies); err != nil {
 		t.Fatal(err)
 	}
-	if runAnomalies != 0 {
-		t.Fatalf("4th cycle run anomalies = %d, want 0", runAnomalies)
+	if runAnomalies != 1 {
+		t.Fatalf("4th cycle run anomalies = %d, want raw single-cycle count 1", runAnomalies)
 	}
 	rows, err := c.kpi.DebugDetails("biz", base+40)
 	if err != nil {

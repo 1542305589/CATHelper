@@ -453,9 +453,17 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ba
 		for _, a := range anomalies {
 			flagged[a.Device] = true
 		}
+		rawAnomalies := 0
+		rawFlagged := make(map[int]bool)
+		for _, row := range debugRows {
+			if row.Status == "anomaly" {
+				rawAnomalies++
+				rawFlagged[row.Device] = true
+			}
+		}
 		if err := d.store.InsertDetectRun(kpiDetectRun{
 			Business: business, Node: node, Ts: cycleEnd, Devices: len(current),
-			Anomalies: len(anomalies), Flagged: len(flagged),
+			Anomalies: rawAnomalies, Flagged: len(rawFlagged),
 			ReferenceInvalid: referenceInvalid,
 			LoadState:        nodeLoadState, Reqs5m: load.Reqs5m, RunningP90: load.RunningP90,
 			LoadRatio: load.LoadRatio, MetricsFresh: load.Fresh,

@@ -261,14 +261,17 @@ func TestKPIConsoleEndpointDebugReturnsAllRowsAndLoadState(t *testing.T) {
 		t.Fatalf("console kpi status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 	var resp struct {
-		Anomalies []kpiAnomaly  `json:"anomalies"`
+		Anomalies []kpiDebugRow `json:"anomalies"`
 		Debug     []kpiDebugRow `json:"debug"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Anomalies) != 0 || len(resp.Debug) != 0 {
-		t.Fatalf("non-debug response anomalies/debug = %d/%d, want 0/0", len(resp.Anomalies), len(resp.Debug))
+	if len(resp.Anomalies) != 1 || resp.Anomalies[0].Status != "anomaly" || resp.Anomalies[0].LoadState != "not_active" {
+		t.Fatalf("non-debug single-cycle anomalies = %+v, want one raw anomaly with load_state", resp.Anomalies)
+	}
+	if len(resp.Debug) != 0 {
+		t.Fatalf("non-debug response debug rows = %d, want 0", len(resp.Debug))
 	}
 
 	rr = serveCenter(c, http.MethodGet, "/center/business/biz/console/kpi?ts=100&debug=1", "", nil)
