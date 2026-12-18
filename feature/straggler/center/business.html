@@ -233,8 +233,8 @@
         <button id="btnKPI24h" onclick="setKPI24h()">最近24h</button>
         <span id="kpiRangeHint" class="muted"></span>
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
-          <input type="checkbox" id="kpiDebug" onchange="loadKPIDetail(selectedKPIts)">
-          Debug：显示全部设备 / 指标
+          <input type="checkbox" id="kpiDebug" onchange="refreshKPIRange()">
+          Debug：显示全部检测轮次 / 全部设备 / 指标（不勾选仅显示连续 5 次报告异常）
         </label>
       </div>
       <div id="profilerHistWrap" style="overflow:auto; max-height:36vh;">
@@ -550,7 +550,8 @@ function initKPIRange() {
 function kpiHistoryURL() {
   initKPIRange();
   const r = kpiRangeUnix();
-  return '/center/business/' + encodeURIComponent(BIZ) + '/console/kpi?from=' + r.from + '&to=' + r.to;
+  const dbg = ($('kpiDebug') && $('kpiDebug').checked) ? '&debug=1' : '';
+  return '/center/business/' + encodeURIComponent(BIZ) + '/console/kpi?from=' + r.from + '&to=' + r.to + dbg;
 }
 
 function refreshKPIRange() {

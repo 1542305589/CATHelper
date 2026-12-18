@@ -1285,6 +1285,47 @@ func (s *kpiStore) DetectRunsRange(business string, from, to int64, limit int) (
 	return out, rows.Err()
 }
 
+// ReportedDetectRunsRange returns only detection runs in [from, to] that have
+// persistent report anomalies (kpi_anomaly) for the same node/ts, with the
+// anomalies/flagged counts replaced by those persistent report counts.
+func (s *kpiStore) ReportedDetectRunsRange(business string, from, to int64, limit int) ([]kpiDetectRun, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("kpi store disabled")
+	}
+	if limit <= 0 {
+		limit = 5000
+	}
+	if limit > 20000 {
+		limit = 20000
+	}
+	rows, err := s.db.Query(`SELECT r.business, r.node, r.ts, r.devices,
+			COUNT(DISTINCT a.device || '|' || a.metric || '|' || a.kind) AS anomalies,
+			COUNT(DISTINCT a.device) AS flagged,
+			r.reference_invalid, r.load_state, r.reqs_5m, r.running_p90, r.load_ratio, r.metrics_fresh
+		FROM kpi_detect_run r
+		JOIN kpi_anomaly a ON a.business = r.business AND a.node = r.node AND a.ts = r.ts
+		WHERE r.business = ? AND r.ts >= ? AND r.ts <= ?
+		GROUP BY r.business, r.node, r.ts
+		ORDER BY r.ts DESC, r.node ASC LIMIT ?`, business, from, to, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]kpiDetectRun, 0)
+	for rows.Next() {
+		var run kpiDetectRun
+		var invalid, fresh int
+		if err := rows.Scan(&run.Business, &run.Node, &run.Ts, &run.Devices, &run.Anomalies, &run.Flagged,
+			&invalid, &run.LoadState, &run.Reqs5m, &run.RunningP90, &run.LoadRatio, &fresh); err != nil {
+			return nil, err
+		}
+		run.ReferenceInvalid = invalid != 0
+		run.MetricsFresh = fresh != 0
+		out = append(out, run)
+	}
+	return out, rows.Err()
+}
+
 // AnomaliesAt returns anomaly rows for one business at one detection ts.
 func (s *kpiStore) AnomaliesAt(business string, ts int64) ([]kpiAnomaly, error) {
 	if s == nil || s.db == nil {

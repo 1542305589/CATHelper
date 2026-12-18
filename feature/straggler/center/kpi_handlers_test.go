@@ -270,8 +270,18 @@ func TestKPIFilterAllAPI(t *testing.T) {
 func TestKPIConsoleEndpoint(t *testing.T) {
 	c := newKPITestCenter(t)
 	if err := c.kpi.InsertDetectRun(kpiDetectRun{
-		Business: "biz", Node: "node-a(1.2.3.4:8080)", Ts: 100, Devices: 8, Anomalies: 1, Flagged: 1,
+		Business: "biz", Node: "node-a(1.2.3.4:8080)", Ts: 100, Devices: 8, Anomalies: 2, Flagged: 2,
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.InsertDetectRun(kpiDetectRun{
+		Business: "biz", Node: "node-a(1.2.3.4:8080)", Ts: 200, Devices: 8, Anomalies: 1, Flagged: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.InsertAnomalies([]kpiAnomaly{{
+		Business: "biz", Node: "node-a(1.2.3.4:8080)", Device: 0, Ts: 100, Metric: "power", Kind: "space",
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	rr := serveCenter(c, http.MethodGet, "/center/business/biz/console/kpi?limit=10&from=1&to=1000", "", nil)
@@ -284,8 +294,19 @@ func TestKPIConsoleEndpoint(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Runs) != 1 || resp.Runs[0].Devices != 8 {
-		t.Fatalf("runs = %+v", resp.Runs)
+	if len(resp.Runs) != 1 || resp.Runs[0].Ts != 100 || resp.Runs[0].Devices != 8 || resp.Runs[0].Anomalies != 1 || resp.Runs[0].Flagged != 1 {
+		t.Fatalf("default reported runs = %+v, want only ts=100 with reported anomalies=1", resp.Runs)
+	}
+
+	rr = serveCenter(c, http.MethodGet, "/center/business/biz/console/kpi?limit=10&from=1&to=1000&debug=1", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("console debug kpi status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Runs) != 2 || resp.Runs[0].Ts != 200 || resp.Runs[1].Anomalies != 2 {
+		t.Fatalf("debug runs = %+v, want all raw runs (ts=200/100, raw anomalies=2 at 100)", resp.Runs)
 	}
 }
 
@@ -294,6 +315,11 @@ func TestKPIConsoleEndpointDebugReturnsAllRowsAndLoadState(t *testing.T) {
 	if err := c.kpi.InsertDetectRun(kpiDetectRun{
 		Business: "biz", Node: "node-a", Ts: 100, Devices: 1, Anomalies: 0,
 	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.InsertAnomalies([]kpiAnomaly{{
+		Business: "biz", Node: "node-a", Device: 0, Ts: 100, Metric: "aicore_util", Kind: "space", Value: 50,
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.kpi.InsertDebugDetails("biz", "node-a", 100, []kpiDebugRow{
@@ -307,14 +333,14 @@ func TestKPIConsoleEndpointDebugReturnsAllRowsAndLoadState(t *testing.T) {
 		t.Fatalf("console kpi status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 	var resp struct {
-		Anomalies []kpiDebugRow `json:"anomalies"`
+		Anomalies []kpiAnomaly  `json:"anomalies"`
 		Debug     []kpiDebugRow `json:"debug"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Anomalies) != 1 || resp.Anomalies[0].Status != "anomaly" || resp.Anomalies[0].LoadState != "not_active" {
-		t.Fatalf("non-debug single-cycle anomalies = %+v, want one raw anomaly with load_state", resp.Anomalies)
+	if len(resp.Anomalies) != 1 || resp.Anomalies[0].Metric != "aicore_util" {
+		t.Fatalf("default detail anomalies = %+v, want one persistent report anomaly", resp.Anomalies)
 	}
 	if len(resp.Debug) != 0 {
 		t.Fatalf("non-debug response debug rows = %d, want 0", len(resp.Debug))

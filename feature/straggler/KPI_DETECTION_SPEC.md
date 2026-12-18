@@ -33,7 +33,8 @@ business, daemon, node, ts, device, metrics(JSON)
 - 每个 `(business, node, device)` 在一个检测周期内，把最近一个周期长度的样本聚合为一个当前点。
 - 聚合方式：周期窗口内 midmean（trimmed mean，不是中位数）。
 - 若最近一个周期没有新数据，跳过该 device。
-- 一个检测周期产生一个当前点，并直接写入 `kpi_detect_run` 与 `kpi_debug_detail`；`kpi_detect_run.anomalies/flagged` 与 Debug 明细保持原来的单次检测异常口径，`kpi_anomaly`（报告异常）只在连续异常达到阈值后写入。
+- 一个检测周期产生一个当前点，并直接写入 `kpi_detect_run` 与 `kpi_debug_detail`；`kpi_detect_run.anomalies/flagged` 与 Debug 明细保持单次检测异常口径，`kpi_anomaly`（报告异常）只在连续异常达到阈值后写入。
+- KPI 控制台默认（不勾选 Debug）只展示存在 `kpi_anomaly` 报告异常的检测轮次，详情只展示报告异常；勾选 Debug 后展示全部检测轮次以及该轮 `kpi_debug_detail` 的全部设备/指标明细。
 - `kpi_debug_detail` 每个周期保存 `devices × 3` 条明细行，每行包含该周期的原始状态（`anomaly/ok/missing/skipped`）和 `load_state`；时间戳统一使用归一化周期边界 `floor(now / period) × period`，同一周期所有设备/指标时间一致。Debug 模式返回全部行；非 Debug 详情返回该周期 `status=anomaly` 的单次异常行（旧轮次没有明细时回退到 `kpi_anomaly`）。
 - 连续异常按 `(business, node, device, metric)` 独立计数：只有该周期 `load_state=active` 且空间检测异常才 +1；正常、`not_active`、`unknown`、缺失或跳过都清零。
 - 连续计数达到 5 时，把异常写入 `kpi_anomaly`（报告）并触发一次 profiler；之后若仍连续异常，每个后续周期继续写入异常，直到恢复/清零。

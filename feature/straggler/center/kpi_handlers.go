@@ -263,7 +263,14 @@ func (c *Center) handleBusinessConsoleKPI(w http.ResponseWriter, r *http.Request
 		http.Error(w, "to must be greater than from", http.StatusBadRequest)
 		return
 	}
-	runs, err := c.kpi.DetectRunsRange(name, runsFrom, runsTo, 5000)
+	debug := r.URL.Query().Get("debug") == "1" || r.URL.Query().Get("debug") == "true"
+	var runs []kpiDetectRun
+	var err error
+	if debug {
+		runs, err = c.kpi.DetectRunsRange(name, runsFrom, runsTo, 5000)
+	} else {
+		runs, err = c.kpi.ReportedDetectRunsRange(name, runsFrom, runsTo, 5000)
+	}
 	if err != nil {
 		http.Error(w, "query kpi runs: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -277,48 +284,28 @@ func (c *Center) handleBusinessConsoleKPI(w http.ResponseWriter, r *http.Request
 		}
 		ts = v
 	}
-	debug := r.URL.Query().Get("debug") == "1" || r.URL.Query().Get("debug") == "true"
 	var debugRows []kpiDebugRow
-	var anomalies any
 	if debug && ts == 0 && len(runs) > 0 {
 		ts = runs[0].Ts
 	}
-	if ts > 0 {
+	if debug && ts > 0 {
 		details, err := c.kpi.DebugDetails(name, ts)
 		if err != nil {
 			http.Error(w, "query kpi debug details: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
 		sortKPIDebugRows(details)
-		if len(details) > 0 {
-			// Single-cycle history detail shows raw anomalies from debug detail,
-			// without requiring the Debug checkbox. Persistent report anomalies
-			// remain in kpi_anomaly only after the 5-cycle threshold.
-			rawAnomalies := make([]kpiDebugRow, 0)
-			for _, row := range details {
-				if row.Status == "anomaly" {
-					rawAnomalies = append(rawAnomalies, row)
-				}
-			}
-			anomalies = rawAnomalies
-		} else {
-			rows, err := c.kpi.AnomaliesAt(name, ts)
-			if err != nil {
-				http.Error(w, "query kpi anomalies: "+err.Error(), http.StatusInternalServerError)
-				return
-			}
-			anomalies = rows
-		}
-		if debug {
-			debugRows = details
-		}
+		debugRows = details
+	}
+	var anomalies []kpiAnomaly
+	if ts > 0 {
+		anomalies, err = c.kpi.AnomaliesAt(name, ts)
 	} else {
-		rows, err := c.kpi.RecentAnomalies(name, limit)
-		if err != nil {
-			http.Error(w, "query kpi anomalies: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		anomalies = rows
+		anomalies, err = c.kpi.RecentAnomalies(name, limit)
+	}
+	if err != nil {
+		http.Error(w, "query kpi anomalies: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
 	bandLow, bandHigh := DefaultKPIBandLow, DefaultKPIBandHigh
 	kmeansK := 0
