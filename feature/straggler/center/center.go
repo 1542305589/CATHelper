@@ -130,6 +130,7 @@ func (c *Center) load() {
 				b.Iterations = defaultBusinessIterations
 			}
 			b.KPINSigma = b.KPINSigma.Normalized()
+			b.KPIAnomalyPersistCount = b.NormalizedKPIAnomalyPersistCount()
 			b.KPIReferenceAdmitRatio = b.NormalizedKPIReferenceAdmitRatio()
 			if b.Thresholds == (config.Thresholds{}) {
 				b.Thresholds = c.cfg.Thresholds

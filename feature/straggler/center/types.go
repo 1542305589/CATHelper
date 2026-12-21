@@ -63,6 +63,7 @@ type Business struct {
 	KPIBandLow             float64           `json:"kpi_band_low,omitempty"`              // normal-band lower bound (default 0.7)
 	KPIBandHigh            float64           `json:"kpi_band_high,omitempty"`             // normal-band upper bound (default 1.3)
 	KPIKMeansK             int               `json:"kpi_kmeans_k,omitempty"`              // 0 = elbow auto, 2 = explicit K=2 cluster-size rule
+	KPIAnomalyPersistCount int               `json:"kpi_anomaly_persist_count,omitempty"` // consecutive active anomalies required before report/trigger (default 5)
 	Iterations             int               `json:"iterations,omitempty"`                // center trigger iterations, sent with every /daemon/trigger
 	LastReportTimeoutSec   int               `json:"last_report_timeout_sec,omitempty"`   // last auto report timeout (restart fallback)
 	KPINSigma              KPINSigma         `json:"kpi_nsigma,omitempty"`                // per-metric KPI n-sigma thresholds
@@ -104,6 +105,28 @@ const (
 	minKPIIntervalSec = int64(5)
 	maxKPIIntervalSec = int64(86400)
 )
+
+const (
+	defaultKPIAnomalyPersistCount = 5
+	minKPIAnomalyPersistCount     = 1
+	maxKPIAnomalyPersistCount     = 1000
+)
+
+// NormalizedKPIAnomalyPersistCount returns the business's configured
+// consecutive-anomaly threshold, falling back to 5 for legacy/invalid values.
+func (b *Business) NormalizedKPIAnomalyPersistCount() int {
+	if b != nil && b.KPIAnomalyPersistCount >= minKPIAnomalyPersistCount && b.KPIAnomalyPersistCount <= maxKPIAnomalyPersistCount {
+		return b.KPIAnomalyPersistCount
+	}
+	return defaultKPIAnomalyPersistCount
+}
+
+func validateKPIAnomalyPersistCount(count int) error {
+	if count < minKPIAnomalyPersistCount || count > maxKPIAnomalyPersistCount {
+		return fmt.Errorf("persist_count must be in [%d, %d]", minKPIAnomalyPersistCount, maxKPIAnomalyPersistCount)
+	}
+	return nil
+}
 
 // validateKPIIntervalSec enforces the single-level KPI detection period range.
 func validateKPIIntervalSec(detectSec int64) error {

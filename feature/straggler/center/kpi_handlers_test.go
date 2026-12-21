@@ -461,6 +461,24 @@ func TestBusinessKPIBandAPI(t *testing.T) {
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("invalid band status = %d, want 400", rr.Code)
 	}
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_band", `{"low":0.8,"high":1.2,"k":2,"persist_count":3}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("persist count status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	if got := c.biz["biz"].NormalizedKPIAnomalyPersistCount(); got != 3 {
+		t.Fatalf("persist count = %d, want 3", got)
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_band", `{"low":0.8,"high":1.2,"k":2,"persist_count":0}`, nil)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid persist count status = %d, want 400", rr.Code)
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi_band", `{"low":0.8,"high":1.2,"k":2,"persist_count":1001}`, nil)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("too large persist count status = %d, want 400", rr.Code)
+	}
+	if got := c.biz["biz"].NormalizedKPIAnomalyPersistCount(); got != 3 {
+		t.Fatalf("persist count after rejected updates = %d, want 3", got)
+	}
 }
 
 func TestBusinessKPINSigmaAPI(t *testing.T) {

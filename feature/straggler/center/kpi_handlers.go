@@ -386,12 +386,14 @@ func firstPositiveInt64(values ...int64) int64 {
 func (c *Center) handleBusinessKPIBand(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	var req struct {
-		Low  float64 `json:"low"`
-		High float64 `json:"high"`
-		K    *int    `json:"k"`
+		Low                    float64 `json:"low"`
+		High                   float64 `json:"high"`
+		K                      *int    `json:"k"`
+		PersistCount           *int    `json:"persist_count"`
+		KPIAnomalyPersistCount *int    `json:"kpi_anomaly_persist_count"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		http.Error(w, `invalid body: {"low":0.7,"high":1.3,"k":0}`, http.StatusBadRequest)
+		http.Error(w, `invalid body: {"low":0.7,"high":1.3,"k":0,"persist_count":5}`, http.StatusBadRequest)
 		return
 	}
 	if !(req.Low > 0 && req.Low < 1 && req.High > 1 && req.High <= 10 && req.Low < req.High) {
@@ -401,6 +403,16 @@ func (c *Center) handleBusinessKPIBand(w http.ResponseWriter, r *http.Request) {
 	if req.K != nil && *req.K != 0 && *req.K != 2 {
 		http.Error(w, "k must be 0 (elbow auto) or 2", http.StatusBadRequest)
 		return
+	}
+	persistReq := req.PersistCount
+	if persistReq == nil {
+		persistReq = req.KPIAnomalyPersistCount
+	}
+	if persistReq != nil {
+		if err := validateKPIAnomalyPersistCount(*persistReq); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	c.mu.Lock()
 	b := c.biz[name]
@@ -413,10 +425,22 @@ func (c *Center) handleBusinessKPIBand(w http.ResponseWriter, r *http.Request) {
 	if req.K != nil {
 		b.KPIKMeansK = *req.K
 	}
+	persistChanged := false
+	if persistReq != nil && b.KPIAnomalyPersistCount != *persistReq {
+		b.KPIAnomalyPersistCount = *persistReq
+		persistChanged = true
+	}
 	k := b.NormalizedKPIKMeansK()
+	persistCount := b.NormalizedKPIAnomalyPersistCount()
 	c.save()
 	c.mu.Unlock()
-	writeJSON(w, map[string]any{"business": name, "kpi_band_low": req.Low, "kpi_band_high": req.High, "kpi_kmeans_k": k})
+	if persistChanged && c.kpiDet != nil {
+		c.kpiDet.resetState(name)
+	}
+	writeJSON(w, map[string]any{
+		"business": name, "kpi_band_low": req.Low, "kpi_band_high": req.High,
+		"kpi_kmeans_k": k, "kpi_anomaly_persist_count": persistCount,
+	})
 }
 
 // handleBusinessKPINSigma updates one business's per-metric KPI n-sigma thresholds.

@@ -178,9 +178,9 @@ value, median, mad, z, created_at
 
 - 不再因为 `flagged > 50%` 设置 `invalid`，也不再跳过下一轮检测。
 - 所有时间/空间异常都正常写入 `kpi_anomaly`。
-- 连续异常达到 5 的 `(node, device, metric)` 在每个周期写入 `kpi_anomaly`；达到阈值的第一个周期自动触发一次该业务的 profiler 检测。
+- 连续异常阈值是业务字段 `kpi_anomaly_persist_count`（默认 5，范围 1–1000，可在业务控制台“KPI 检测参数”中调整）；达到阈值的 `(node, device, metric)` 在每个周期写入 `kpi_anomaly`，达到阈值的第一个周期自动触发一次该业务的 profiler 检测。
 - profiler 触发后设置 10 分钟冷却；冷却期内或业务暂停时不触发。
-- 同一连续异常 episode 只触发一次 profiler；恢复正常或出现非 active/缺失后连续计数清零，下一次重新累计满 5 次可再次触发。
+- 同一连续异常 episode 只触发一次 profiler；恢复正常或出现非 active/缺失后连续计数清零，下一次重新累计满阈值可再次触发；修改阈值会清空内存中的连续异常计数。
 - 连续计数遇到正常、`not_active`、`unknown`、缺失或跳过时清零。
 
 ## 12.1 参考窗口接纳率
@@ -196,6 +196,7 @@ value, median, mad, z, created_at
 
 - KPI 检测周期是业务字段 `kpi_interval_sec`，添加业务时设置，也可通过 `POST /center/business/{name}/kpi_interval` 修改为 `{"interval_sec":10}`（5–86400）。
 - 业务级指标过滤通过 `GET/POST /center/business/{name}/kpi/filter` 读取/保存：GET 返回 `metrics` 与 `metric_options`（11 项）；POST 传 `{"metrics":[...]}` 保存勾选指标（空数组表示不检测任何指标，非法指标名返回 400）。保存后会清空内存中的连续异常计数。
+- 连续异常阈值可通过 `POST /center/business/{name}/kpi_band` 的 `persist_count` 字段（或 `kpi_anomaly_persist_count` 别名）调整，范围 1–1000；业务状态返回 `kpi_anomaly_persist_count`。
 - `kpi_report_interval_sec` / `report_interval_sec` 仅为兼容保留，接口仍接受但忽略。
 - 业务添加/控制台里的 `interval_sec` 是 profiler 周期，不是 KPI 周期。
 - 添加业务表单和业务控制台控制面板都只提供一个 KPI 检测周期输入框，前端和后端做范围校验。

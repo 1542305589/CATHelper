@@ -68,7 +68,7 @@
         <input id="bizDaemons" placeholder="守护进程 ip:port（逗号分隔多个）" style="width:360px">
         <button class="primary" onclick="addBusiness()">添加</button>
       </div>
-      <div class="muted mt">KPI 检测周期默认 60s；某设备某指标需连续 5 次 active 检测异常才写入报告并触发 profiler。</div>
+      <div class="muted mt">KPI 检测周期默认 60s；某设备某指标需连续达到配置的异常次数（默认 5 次 active 检测异常）才写入报告并触发 profiler。</div>
       <div class="muted mt">守护进程格式：192.168.1.10:8080,192.168.1.11:8080</div>
     </div>
   </div>

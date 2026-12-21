@@ -499,6 +499,49 @@ func TestKPIDetectorStreakResets(t *testing.T) {
 	t.Run("running_drops_in_window", func(t *testing.T) { runSequence(t, 4, "running_drops_in_window", -1, -1) })
 }
 
+func TestKPIDetectorConfigurablePersistThreshold(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz", KPIAnomalyPersistCount: 3}
+	base := int64(1_700_000_040)
+	for i := int64(0); i < 3; i++ {
+		clock := base + i*10
+		c.kpiDet.now = func() time.Time { return time.Unix(clock, 0) }
+		setKPITestLoadState(c, "biz", clock, "active")
+		insertKPICycleSample(t, c, clock, i, true)
+		res, err := c.kpiDet.runForBusiness("biz", 10*time.Second, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0, c.biz["biz"].NormalizedKPIAnomalyPersistCount())
+		if err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+		var count int
+		_ = c.kpi.db.QueryRow(`SELECT COUNT(*) FROM kpi_anomaly WHERE business='biz'`).Scan(&count)
+		if i < 2 {
+			if res.TriggerProfiler || count != 0 {
+				t.Fatalf("cycle %d triggered=%v anomalies=%d, want no trigger/anomaly before threshold 3", i, res.TriggerProfiler, count)
+			}
+			continue
+		}
+		if !res.TriggerProfiler || count != 1 {
+			t.Fatalf("3rd cycle triggered=%v anomalies=%d, want trigger and 1 anomaly", res.TriggerProfiler, count)
+		}
+	}
+}
+
+func TestKPIBusinessNormalizedPersistCount(t *testing.T) {
+	if got := (&Business{}).NormalizedKPIAnomalyPersistCount(); got != 5 {
+		t.Fatalf("default persist count = %d, want 5", got)
+	}
+	if got := (&Business{KPIAnomalyPersistCount: 3}).NormalizedKPIAnomalyPersistCount(); got != 3 {
+		t.Fatalf("configured persist count = %d, want 3", got)
+	}
+	if got := (&Business{KPIAnomalyPersistCount: 0}).NormalizedKPIAnomalyPersistCount(); got != 5 {
+		t.Fatalf("zero persist count = %d, want default 5", got)
+	}
+	if got := (&Business{KPIAnomalyPersistCount: 1001}).NormalizedKPIAnomalyPersistCount(); got != 5 {
+		t.Fatalf("out-of-range persist count = %d, want default 5", got)
+	}
+}
+
 func TestNextKPIBoundary(t *testing.T) {
 	base := time.Unix(1_700_000_040, 0) // aligned to 10s and 30s
 	if got := nextKPIBoundary(base, 30*time.Second); !got.Equal(base.Add(30 * time.Second)) {

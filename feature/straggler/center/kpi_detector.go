@@ -25,7 +25,7 @@ const (
 	kpiSampleRetention       = 48 * time.Hour
 	kpiAnomalyRetention      = 30 * 24 * time.Hour
 	vllmMetricsRetention     = 7 * 24 * time.Hour
-	kpiAnomalyPersistCount   = 5 // consecutive active+anomalous cycles before reporting/triggering
+	kpiAnomalyPersistCount   = defaultKPIAnomalyPersistCount // legacy alias; actual threshold is per-business
 )
 
 // kpiMetricSpec defines one detected metric. absolute=true means |z| > n is
@@ -196,6 +196,7 @@ type kpiDueBusiness struct {
 	bandLow       float64
 	bandHigh      float64
 	kmeansK       int
+	persistCount  int
 	ns            KPINSigma
 	refAdmitRatio float64
 }
@@ -239,7 +240,7 @@ func (c *Center) kpiDetectLoop(ctx context.Context) {
 			for _, due := range c.dueKPIBusinesses(now) {
 				go func(due kpiDueBusiness) {
 					defer c.finishKPIDetection(due.name, due.interval)
-					res, err := c.kpiDet.runForBusiness(due.name, due.interval, due.bandLow, due.bandHigh, due.kmeansK, due.ns, due.refAdmitRatio)
+					res, err := c.kpiDet.runForBusiness(due.name, due.interval, due.bandLow, due.bandHigh, due.kmeansK, due.ns, due.refAdmitRatio, due.persistCount)
 					if err != nil {
 						c.logf("KPI detection: business=%s: %v", due.name, err)
 						return
@@ -269,7 +270,7 @@ func (c *Center) dueKPIBusinesses(now time.Time) []kpiDueBusiness {
 		}
 		b.kpiDetecting = true
 		low, high := b.NormalizedKPIBand()
-		out = append(out, kpiDueBusiness{name: name, interval: interval, bandLow: low, bandHigh: high, kmeansK: b.NormalizedKPIKMeansK(), ns: b.KPINSigma.Normalized(), refAdmitRatio: b.NormalizedKPIReferenceAdmitRatio()})
+		out = append(out, kpiDueBusiness{name: name, interval: interval, bandLow: low, bandHigh: high, kmeansK: b.NormalizedKPIKMeansK(), persistCount: b.NormalizedKPIAnomalyPersistCount(), ns: b.KPINSigma.Normalized(), refAdmitRatio: b.NormalizedKPIReferenceAdmitRatio()})
 	}
 	if changed {
 		c.save()
@@ -308,7 +309,11 @@ func kpiBusinessInterval(b *Business, def time.Duration) time.Duration {
 	return defaultKPIDetectInterval
 }
 
-func (d *kpiDetector) runForBusiness(business string, interval time.Duration, bandLow, bandHigh float64, kmeansK int, ns KPINSigma, refAdmitRatio float64) (kpiCycleResult, error) {
+func (d *kpiDetector) runForBusiness(business string, interval time.Duration, bandLow, bandHigh float64, kmeansK int, ns KPINSigma, refAdmitRatio float64, persistCounts ...int) (kpiCycleResult, error) {
+	persistCount := defaultKPIAnomalyPersistCount
+	if len(persistCounts) > 0 && persistCounts[0] >= minKPIAnomalyPersistCount && persistCounts[0] <= maxKPIAnomalyPersistCount {
+		persistCount = persistCounts[0]
+	}
 	var res kpiCycleResult
 	nowUnix := d.currentTime().Unix()
 	windowSec := int64(interval.Seconds())
@@ -509,8 +514,8 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ba
 					nodeStreaks[key] = st
 				}
 				st.Streak++
-				if st.Streak >= kpiAnomalyPersistCount {
-					if st.Streak == kpiAnomalyPersistCount && !st.Triggered {
+				if st.Streak >= persistCount {
+					if st.Streak == persistCount && !st.Triggered {
 						st.Triggered = true
 						triggerProfiler = true
 					}
@@ -882,6 +887,6 @@ func (c *Center) triggerKPIProfiler(business string) {
 		return
 	}
 	c.mu.Unlock()
-	c.logf("business %s: %d consecutive KPI anomalies; triggering profiler (cooldown 10m)", business, kpiAnomalyPersistCount)
+	c.logf("business %s: consecutive KPI anomalies reached threshold; triggering profiler (cooldown 10m)", business)
 	go c.triggerBusinessFromKPI(b)
 }

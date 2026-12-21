@@ -100,6 +100,7 @@ type businessStatus struct {
 	KPIBandLow             float64           `json:"kpi_band_low"`
 	KPIBandHigh            float64           `json:"kpi_band_high"`
 	KPIKMeansK             int               `json:"kpi_kmeans_k"`
+	KPIAnomalyPersistCount int               `json:"kpi_anomaly_persist_count"`
 	KPINSigma              KPINSigma         `json:"kpi_nsigma"`
 	KPIReferenceAdmitRatio float64           `json:"kpi_reference_admit_ratio"`
 	Paused                 bool              `json:"paused"`
@@ -166,6 +167,7 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 		KPIBandLow:             bandLow,
 		KPIBandHigh:            bandHigh,
 		KPIKMeansK:             b.NormalizedKPIKMeansK(),
+		KPIAnomalyPersistCount: b.NormalizedKPIAnomalyPersistCount(),
 		KPINSigma:              b.KPINSigma.Normalized(),
 		KPIReferenceAdmitRatio: b.NormalizedKPIReferenceAdmitRatio(),
 		Paused:                 b.Paused,
@@ -193,14 +195,15 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 
 func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name                 string    `json:"name"`
-		IntervalSec          int64     `json:"interval_sec"`
-		KPIDetectIntervalSec int64     `json:"kpi_interval_sec"`
-		DetectIntervalSec    int64     `json:"detect_interval_sec"`
-		KPIDetectAliasSec    int64     `json:"kpi_detect_interval_sec"`
-		KPIReportIntervalSec int64     `json:"kpi_report_interval_sec"`
-		ReportIntervalSec    int64     `json:"report_interval_sec"`
-		Daemons              []*Daemon `json:"daemons"`
+		Name                   string    `json:"name"`
+		IntervalSec            int64     `json:"interval_sec"`
+		KPIDetectIntervalSec   int64     `json:"kpi_interval_sec"`
+		DetectIntervalSec      int64     `json:"detect_interval_sec"`
+		KPIDetectAliasSec      int64     `json:"kpi_detect_interval_sec"`
+		KPIReportIntervalSec   int64     `json:"kpi_report_interval_sec"`
+		ReportIntervalSec      int64     `json:"report_interval_sec"`
+		KPIAnomalyPersistCount int       `json:"kpi_anomaly_persist_count"`
+		Daemons                []*Daemon `json:"daemons"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 		http.Error(w, `invalid body: {"name","interval_sec","kpi_interval_sec","kpi_report_interval_sec","daemons":[{"ip","port"}]}`, http.StatusBadRequest)
@@ -229,6 +232,13 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if req.KPIAnomalyPersistCount == 0 {
+		req.KPIAnomalyPersistCount = defaultKPIAnomalyPersistCount
+	}
+	if err := validateKPIAnomalyPersistCount(req.KPIAnomalyPersistCount); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	c.mu.Lock()
 	if _, exists := c.biz[req.Name]; exists {
 		c.mu.Unlock()
@@ -237,9 +247,10 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 	}
 	b := &Business{
 		Name: req.Name, IntervalSec: req.IntervalSec,
-		KPIDetectIntervalSec: req.KPIDetectIntervalSec,
-		KPIReportIntervalSec: req.KPIDetectIntervalSec, // deprecated compatibility mirror
-		Iterations:           defaultBusinessIterations, Daemons: req.Daemons,
+		KPIDetectIntervalSec:   req.KPIDetectIntervalSec,
+		KPIReportIntervalSec:   req.KPIDetectIntervalSec, // deprecated compatibility mirror
+		KPIAnomalyPersistCount: req.KPIAnomalyPersistCount,
+		Iterations:             defaultBusinessIterations, Daemons: req.Daemons,
 	}
 	if b.Daemons == nil {
 		b.Daemons = []*Daemon{}
