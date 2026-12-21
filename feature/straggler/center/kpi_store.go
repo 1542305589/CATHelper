@@ -119,6 +119,11 @@ func newKPIStore(path string, logf func(format string, args ...any)) (*kpiStore,
 			business TEXT NOT NULL PRIMARY KEY,
 			metrics TEXT NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS kpi_metric_names (
+			business TEXT NOT NULL,
+			metric TEXT NOT NULL,
+			PRIMARY KEY (business, metric)
+		)`,
 		`CREATE TABLE IF NOT EXISTS kpi_anomaly (
 			business TEXT NOT NULL,
 			node TEXT NOT NULL,
@@ -191,6 +196,23 @@ func newKPIStore(path string, logf func(format string, args ...any)) (*kpiStore,
 		_ = db.Close()
 		return nil, err
 	}
+	// Backfill the dynamic metric-name index once for databases created before
+	// kpi_metric_names existed. New inserts update the index incrementally.
+	var metricNamesMigrated int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM kpi_meta WHERE key = 'metric_names_v1'`).Scan(&metricNamesMigrated)
+	if metricNamesMigrated == 0 {
+		if _, err := db.Exec(`INSERT OR IGNORE INTO kpi_metric_names (business, metric)
+			SELECT DISTINCT k.business, j.key
+			FROM kpi_samples k, json_each(k.metrics) j
+			WHERE j.type IN ('integer', 'real') AND j.key <> ''`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("kpi metric names migration: %w", err)
+		}
+		if _, err := db.Exec(`INSERT OR REPLACE INTO kpi_meta (key, value) VALUES ('metric_names_v1', '1')`); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("kpi metric names migration marker: %w", err)
+		}
+	}
 	// Older rows were stored with the raw hostname; annotate them in place with
 	// the reporting daemon so two daemons sharing a hostname stay distinct. Run
 	// once via kpi_meta to avoid scanning a large history on every startup.
@@ -239,9 +261,15 @@ func (s *kpiStore) Insert(business, daemon, node string, samples []kpiSample) (i
 		return 0, err
 	}
 	defer stmt.Close()
+	metricStmt, err := tx.Prepare(`INSERT OR IGNORE INTO kpi_metric_names (business, metric) VALUES (?, ?)`)
+	if err != nil {
+		return 0, err
+	}
+	defer metricStmt.Close()
 
 	now := time.Now().Unix()
 	rows := 0
+	metricSet := make(map[string]bool)
 	for _, sample := range samples {
 		if sample.Ts <= 0 || len(sample.Vals) == 0 {
 			continue
@@ -258,7 +286,17 @@ func (s *kpiStore) Insert(business, daemon, node string, samples []kpiSample) (i
 			if _, err := stmt.Exec(business, daemon, node, sample.Ts, device, string(raw), now); err != nil {
 				return rows, err
 			}
+			for metric := range metrics {
+				if metric != "" {
+					metricSet[metric] = true
+				}
+			}
 			rows++
+		}
+	}
+	for metric := range metricSet {
+		if _, err := metricStmt.Exec(business, metric); err != nil {
+			return rows, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -562,8 +600,34 @@ func (s *kpiStore) Filters(business string) ([]kpiFilter, error) {
 	return out, nil
 }
 
+// MetricNames returns the union of metric names present in uploaded kpi_samples
+// rows for the business, ordered by name. It is served by the incrementally
+// maintained kpi_metric_names index.
+func (s *kpiStore) MetricNames(business string) ([]string, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("kpi store disabled")
+	}
+	rows, err := s.db.Query(`SELECT metric FROM kpi_metric_names WHERE business = ? ORDER BY metric`, business)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]string, 0)
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		if name != "" {
+			out = append(out, name)
+		}
+	}
+	return out, rows.Err()
+}
+
 // MetricFilter returns the business's selected KPI metrics. When nothing has
-// been saved, the legacy default three metrics are returned.
+// been saved, the legacy default three metrics intersected with uploaded data
+// are returned.
 func (s *kpiStore) MetricFilter(business string) ([]string, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("kpi store disabled")
@@ -571,7 +635,21 @@ func (s *kpiStore) MetricFilter(business string) ([]string, error) {
 	var raw string
 	err := s.db.QueryRow(`SELECT metrics FROM kpi_metric_filter WHERE business = ?`, business).Scan(&raw)
 	if err == sql.ErrNoRows {
-		return defaultKPIMetrics(), nil
+		uploaded, err := s.MetricNames(business)
+		if err != nil {
+			return nil, err
+		}
+		have := make(map[string]bool, len(uploaded))
+		for _, name := range uploaded {
+			have[name] = true
+		}
+		out := make([]string, 0, len(defaultKPIMetricNames))
+		for _, name := range defaultKPIMetricNames {
+			if have[name] {
+				out = append(out, name)
+			}
+		}
+		return out, nil
 	}
 	if err != nil {
 		return nil, err
@@ -626,6 +704,9 @@ func (s *kpiStore) DeleteBusiness(business string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kpi_metric_filter WHERE business = ?`, business); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM kpi_metric_names WHERE business = ?`, business); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kpi_anomaly WHERE business = ?`, business); err != nil {

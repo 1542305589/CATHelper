@@ -108,9 +108,14 @@ func (c *Center) handleBusinessKPIFilterGet(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "query kpi metric filter: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	options, err := c.kpi.MetricNames(name)
+	if err != nil {
+		http.Error(w, "query kpi metric options: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, map[string]any{
 		"business": name, "filters": filters,
-		"metrics": metrics, "metric_options": allKPIMetricNames(),
+		"metrics": metrics, "metric_options": options,
 	})
 }
 
@@ -142,7 +147,12 @@ func (c *Center) handleBusinessKPIFilterSet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if req.Metrics != nil {
-		if err := validateKPIMetricSelection(*req.Metrics); err != nil {
+		options, err := c.kpi.MetricNames(name)
+		if err != nil {
+			http.Error(w, "query kpi metric options: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if err := validateKPIMetricSelection(*req.Metrics, options); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -176,9 +186,14 @@ func (c *Center) handleBusinessKPIFilterSet(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "query kpi metric filter: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	options, err := c.kpi.MetricNames(name)
+	if err != nil {
+		http.Error(w, "query kpi metric options: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, map[string]any{
 		"business": name, "filters": filters,
-		"metrics": metrics, "metric_options": allKPIMetricNames(),
+		"metrics": metrics, "metric_options": options,
 	})
 }
 

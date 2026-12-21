@@ -122,6 +122,46 @@ func TestKPIDetectorMetricFilterSelectsMetricsAndCounterDelta(t *testing.T) {
 	}
 }
 
+func TestKPIDetectorDynamicUploadedMetric(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	if err := c.kpi.SetMetricFilter("biz", []string{"custom_metric"}); err != nil {
+		t.Fatal(err)
+	}
+	base := int64(1_700_000_040)
+	c.kpiDet.now = func() time.Time { return time.Unix(base, 0) }
+	setKPITestLoadState(c, "biz", base, "active")
+	if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
+		Ts: base - 2,
+		Vals: map[string]map[string]float64{
+			"0": {"custom_metric": 1000, "aicore_util": 50},
+			"1": {"custom_metric": 100, "aicore_util": 50},
+			"2": {"custom_metric": 100, "aicore_util": 50},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.kpiDet.runForBusiness("biz", 10*time.Second, DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.kpi.DebugDetails("biz", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("debug rows = %d, want 3 devices for uploaded custom_metric", len(rows))
+	}
+	for _, row := range rows {
+		if row.Metric != "custom_metric" {
+			t.Fatalf("unexpected metric row: %+v", row)
+		}
+		if row.Device == 0 && row.Status != "anomaly" {
+			t.Fatalf("custom metric anomaly row = %+v, want anomaly", row)
+		}
+	}
+}
+
 func TestKPIDetectorEmptyMetricFilterDetectsNothing(t *testing.T) {
 	c := New(Config{DataDir: t.TempDir(), Port: 1})
 	defer func() { _ = c.kpi.Close() }()

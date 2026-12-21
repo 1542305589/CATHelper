@@ -81,29 +81,49 @@ func allKPIMetricNames() []string {
 	return out
 }
 
-// normalizeKPIMetricSelection trims/dedupes names and returns them in the
-// canonical all-metrics order; unknown names are ignored.
+var kpiCounterMetricNames = map[string]bool{
+	"rx_pfc_pkt":        true,
+	"roce_tx_err_pkt":   true,
+	"roce_out_of_order": true,
+	"roce_new_pkt_rty":  true,
+}
+
+func isKPICounterMetric(name string) bool { return kpiCounterMetricNames[name] }
+
+func kpiMetricSpecForMetric(name string) kpiMetricSpec {
+	if spec, ok := kpiMetricSpecByName(name); ok {
+		return spec
+	}
+	return kpiMetricSpec{
+		name: name, timeN: 4, spaceN: 4, madFloor: 1, absolute: true,
+		counter: isKPICounterMetric(name),
+	}
+}
+
+// normalizeKPIMetricSelection trims/dedupes metric names while preserving the
+// caller's order. Unknown names are handled by validateKPIMetricSelection.
 func normalizeKPIMetricSelection(in []string) []string {
-	selected := make(map[string]bool, len(in))
+	seen := make(map[string]bool, len(in))
+	out := make([]string, 0, len(in))
 	for _, name := range in {
 		name = strings.TrimSpace(name)
-		if _, ok := kpiMetricSpecByName(name); ok {
-			selected[name] = true
+		if name == "" || seen[name] {
+			continue
 		}
-	}
-	out := make([]string, 0, len(selected))
-	for _, spec := range kpiMetricSpecs {
-		if selected[spec.name] {
-			out = append(out, spec.name)
-		}
+		seen[name] = true
+		out = append(out, name)
 	}
 	return out
 }
 
-func validateKPIMetricSelection(in []string) error {
+func validateKPIMetricSelection(in []string, allowed []string) error {
+	valid := make(map[string]bool, len(allowed))
+	for _, name := range allowed {
+		valid[name] = true
+	}
 	for _, name := range in {
 		name = strings.TrimSpace(name)
-		if _, ok := kpiMetricSpecByName(name); !ok {
+		if !valid[name] {
 			return fmt.Errorf("unknown KPI metric %q", name)
 		}
 	}
@@ -345,15 +365,23 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ba
 	if err != nil {
 		return res, err
 	}
-	selectedMetricSet := make(map[string]bool, len(selectedMetricNames))
-	for _, name := range selectedMetricNames {
-		selectedMetricSet[name] = true
+	uploadedMetricNames, err := d.store.MetricNames(business)
+	if err != nil {
+		return res, err
+	}
+	uploadedMetricSet := make(map[string]bool, len(uploadedMetricNames))
+	for _, name := range uploadedMetricNames {
+		uploadedMetricSet[name] = true
 	}
 	selectedSpecs := make([]kpiMetricSpec, 0, len(selectedMetricNames))
-	for _, spec := range kpiMetricSpecs {
-		if selectedMetricSet[spec.name] {
-			selectedSpecs = append(selectedSpecs, spec)
+	seenSpecs := make(map[string]bool, len(selectedMetricNames))
+	for _, name := range selectedMetricNames {
+		name = strings.TrimSpace(name)
+		if name == "" || seenSpecs[name] || !uploadedMetricSet[name] {
+			continue
 		}
+		seenSpecs[name] = true
+		selectedSpecs = append(selectedSpecs, kpiMetricSpecForMetric(name))
 	}
 
 	for node, devices := range nodes {
@@ -669,21 +697,18 @@ func aggregateCurrent(samples []kpiStoredSample, allow []int) map[int]map[string
 		if grouped[sample.Device] == nil {
 			grouped[sample.Device] = make(map[string][]float64)
 		}
-		for _, spec := range kpiMetricSpecs {
-			if value, ok := sample.Metrics[spec.name]; ok {
-				grouped[sample.Device][spec.name] = append(grouped[sample.Device][spec.name], value)
+		for metric, value := range sample.Metrics {
+			if metric == "" {
+				continue
 			}
+			grouped[sample.Device][metric] = append(grouped[sample.Device][metric], value)
 		}
 	}
 	out := make(map[int]map[string]float64, len(grouped))
 	for device, metrics := range grouped {
 		values := make(map[string]float64, len(metrics))
 		for metric, list := range metrics {
-			spec, ok := kpiMetricSpecByName(metric)
-			if !ok {
-				continue
-			}
-			if spec.counter {
+			if isKPICounterMetric(metric) {
 				values[metric] = kpiCounterDelta(list)
 			} else {
 				values[metric] = midmean(list)
@@ -731,9 +756,9 @@ func aggregateReference(ref []kpiRefPoint, windowSec int64) []kpiRefPoint {
 			b = &bucket{ts: bucketTS, values: make(map[string][]float64)}
 			buckets[bucketTS] = b
 		}
-		for _, spec := range kpiMetricSpecs {
-			if value, ok := point.Metrics[spec.name]; ok {
-				b.values[spec.name] = append(b.values[spec.name], value)
+		for metric, value := range point.Metrics {
+			if metric != "" {
+				b.values[metric] = append(b.values[metric], value)
 			}
 		}
 	}
@@ -741,11 +766,7 @@ func aggregateReference(ref []kpiRefPoint, windowSec int64) []kpiRefPoint {
 	for _, b := range buckets {
 		metrics := make(map[string]float64)
 		for metric, values := range b.values {
-			spec, ok := kpiMetricSpecByName(metric)
-			if !ok {
-				continue
-			}
-			if spec.counter {
+			if isKPICounterMetric(metric) {
 				metrics[metric] = kpiCounterDelta(values)
 			} else {
 				metrics[metric] = midmean(values)
@@ -761,10 +782,17 @@ func aggregateReference(ref []kpiRefPoint, windowSec int64) []kpiRefPoint {
 
 func computeMetricStats(ref []kpiRefPoint) map[string]kpiStats {
 	out := make(map[string]kpiStats)
-	for _, spec := range kpiMetricSpecs {
+	names := make(map[string]bool)
+	for _, point := range ref {
+		for name := range point.Metrics {
+			names[name] = true
+		}
+	}
+	for name := range names {
+		spec := kpiMetricSpecForMetric(name)
 		values := make([]float64, 0, len(ref))
 		for _, point := range ref {
-			if value, ok := point.Metrics[spec.name]; ok {
+			if value, ok := point.Metrics[name]; ok {
 				values = append(values, value)
 			}
 		}
@@ -773,7 +801,7 @@ func computeMetricStats(ref []kpiRefPoint) map[string]kpiStats {
 		}
 		median, mad := medianMAD(values)
 		mad = effectiveMAD(mad, spec.madFloor)
-		out[spec.name] = kpiStats{median: median, mad: mad}
+		out[name] = kpiStats{median: median, mad: mad}
 	}
 	return out
 }

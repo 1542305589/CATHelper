@@ -72,6 +72,17 @@ func TestKPIIngestAndQuery(t *testing.T) {
 
 func TestKPIMetricFilterAPI(t *testing.T) {
 	c := newKPITestCenter(t)
+	if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
+		Ts: 100,
+		Vals: map[string]map[string]float64{
+			"0": {
+				"temp": 40, "power": 100, "aicore_util": 50, "aicore_freq": 1800,
+				"roce_tx_err_pkt": 1, "custom_metric": 7,
+			},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	rr := serveCenter(c, http.MethodGet, "/center/business/biz/kpi/filter", "", nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("get filter status = %d, body = %s", rr.Code, rr.Body.String())
@@ -84,21 +95,21 @@ func TestKPIMetricFilterAPI(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.MetricOptions) != 11 {
-		t.Fatalf("metric_options = %d, want 11", len(resp.MetricOptions))
+	if len(resp.MetricOptions) != 6 {
+		t.Fatalf("metric_options = %v, want 6 uploaded metrics", resp.MetricOptions)
 	}
 	if len(resp.Metrics) != 3 {
-		t.Fatalf("default metrics = %v, want current 3 metrics", resp.Metrics)
+		t.Fatalf("default metrics = %v, want current 3 default metrics", resp.Metrics)
 	}
-	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi/filter", `{"metrics":["temp","roce_tx_err_pkt"]}`, nil)
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi/filter", `{"metrics":["temp","roce_tx_err_pkt","custom_metric"]}`, nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("set metric filter status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Metrics) != 2 {
-		t.Fatalf("selected metrics = %v, want 2", resp.Metrics)
+	if len(resp.Metrics) != 3 {
+		t.Fatalf("selected metrics = %v, want 3", resp.Metrics)
 	}
 	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi/filter", `{"metrics":[]}`, nil)
 	if rr.Code != http.StatusOK {
@@ -110,7 +121,7 @@ func TestKPIMetricFilterAPI(t *testing.T) {
 	if len(resp.Metrics) != 0 {
 		t.Fatalf("cleared metrics = %v, want empty", resp.Metrics)
 	}
-	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi/filter", `{"metrics":["not_a_metric"]}`, nil)
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi/filter", `{"metrics":["not_uploaded_metric"]}`, nil)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("invalid metric filter status = %d, want 400", rr.Code)
 	}
