@@ -53,6 +53,16 @@ func TestDetectMajorBandK2ClusterSizeRule(t *testing.T) {
 	}
 }
 
+func TestDetectMajorBandK2SinglePositiveValue(t *testing.T) {
+	baselines, anomalies, clusters := DetectMajorBandDetailed(map[int]float64{0: 0, 1: 0, 2: 100}, 0.7, 1.3, 2)
+	if len(baselines) != 1 || baselines[0] != 100 || len(anomalies) != 0 {
+		t.Fatalf("center K=2 single positive = baselines %v anomalies %+v, want [100] and no anomalies", baselines, anomalies)
+	}
+	if len(clusters) != 1 || len(clusters[0]) != 1 || clusters[0][0].Device != 2 {
+		t.Fatalf("center K=2 single positive clusters = %+v, want device 2 only", clusters)
+	}
+}
+
 func TestDetectMajorBandNormal(t *testing.T) {
 	baselines, anomalies := DetectMajorBand(bandValues(
 		98, 99, 100, 100, 100, 100, 101, 101,

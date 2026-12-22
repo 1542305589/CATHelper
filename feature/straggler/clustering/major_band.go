@@ -22,8 +22,10 @@ type MajorBandPoint struct {
 // DetectMajorBand implements the KPI multi-baseline space detector:
 //
 //  1. Values <= 0 are excluded from clustering (they cannot be a baseline and
-//     must not produce a ratio-0 anomaly). Fewer than 3 input values or fewer
-//     than 2 positive values -> no detection.
+//     must not produce a ratio-0 anomaly). Fewer than 3 input values or all
+//     non-positive -> no detection. Automatic/multi-baseline modes also need
+//     fewer than 2 positive values -> no detection; K=2 only needs at least one
+//     positive value.
 //  2. Z-score standardize, then elbow-method K in [2, min(n,10)] (largest second
 //     difference of inertia), kmeans++ init (seed 42) and Lloyd (<=300 rounds).
 //  3. Every cluster with the maximum membership is a baseline; tied maxima all
@@ -68,13 +70,15 @@ func DetectMajorBandDetailed(values []float64, low, high float64, k int) ([]floa
 		return nil, nil, nil
 	}
 	idx, vals := filterPositive(values)
-	if len(vals) < 2 {
+	if len(vals) == 0 {
 		return nil, nil, nil
 	}
-
 	z := zscore(vals)
 	if k == 2 {
 		return detectMajorBandK2(vals, idx, z)
+	}
+	if len(vals) < 2 {
+		return nil, nil, nil
 	}
 	if k <= 0 {
 		k = elbowK(z)

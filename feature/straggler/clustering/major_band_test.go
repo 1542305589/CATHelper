@@ -19,6 +19,16 @@ func TestNearestBaselineUsesRatioDistance(t *testing.T) {
 
 // Values <= 0 are excluded before clustering and never produce a ratio-0
 // anomaly; all non-positive input produces no baseline at all.
+func TestDetectMajorBandK2AllowsSinglePositiveValue(t *testing.T) {
+	baselines, anomalies, clusters := DetectMajorBandDetailed([]float64{0, 0, 100}, 0.7, 1.3, 2)
+	if len(baselines) != 1 || baselines[0] != 100 || len(anomalies) != 0 {
+		t.Fatalf("K=2 single positive = baselines %v anomalies %+v, want [100] and no anomalies", baselines, anomalies)
+	}
+	if len(clusters) != 1 || len(clusters[0]) != 1 || clusters[0][0].Value != 100 {
+		t.Fatalf("K=2 single positive clusters = %+v, want one cluster with 100", clusters)
+	}
+}
+
 func TestDetectMajorBandFiltersNonPositive(t *testing.T) {
 	baselines, anomalies := DetectMajorBand([]float64{0, -1, 100, 100, 100})
 	if len(baselines) != 1 || len(anomalies) != 0 {
