@@ -20,7 +20,6 @@ const (
 	kpiMinReferencePoints    = 100
 	kpiSpaceMinDevices       = 3
 	kpiActiveRunningMin      = 1.0
-	kpiActiveUtilMedianPct   = 25.0
 	kpiEnableTimeDimension   = false
 	kpiSampleRetention       = 48 * time.Hour
 	kpiAnomalyRetention      = 30 * 24 * time.Hour
@@ -419,19 +418,13 @@ func (d *kpiDetector) runForBusiness(business string, interval time.Duration, ba
 			d.resetNodeStreaks(nodeKey)
 			continue
 		}
-		utilValues := make([]float64, 0, len(current))
-		for _, metrics := range current {
-			if value, ok := metrics["aicore_util"]; ok {
-				utilValues = append(utilValues, value)
-			}
-		}
 		activeLoad := loadSnapshot{}
 		if d.metrics != nil {
 			// Strict active gate: every DP engine must have running >= 1
 			// throughout the same backward detection window as the KPI samples.
 			activeLoad = d.metrics.WindowSnapshot(business, since, latest)
 		}
-		nodeLoadState := classifyLoad(activeLoad, median(utilValues))
+		nodeLoadState := classifyLoad(activeLoad)
 		res.Detected = true
 		res.LoadState = mergeLoadState(res.LoadState, nodeLoadState)
 

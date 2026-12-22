@@ -388,14 +388,15 @@ func (m *metricsStore) WindowSnapshot(business string, from, to int64) loadSnaps
 	}
 }
 
-// classifyLoad maps /metrics + aicore_util signals to the two-class activity
-// state: active, not_active, or unknown (no fresh vLLM metrics). Active requires
-// every engine's latest running >= 1 and the node's aicore_util median >= 25%.
-func classifyLoad(s loadSnapshot, utilMedian float64) string {
+// classifyLoad maps vLLM metrics running activity to active, not_active, or
+// unknown (no fresh vLLM metrics). Active requires every DP engine's in-window
+// running samples to be >= 1. The optional legacy argument (aicore_util median)
+// is ignored.
+func classifyLoad(s loadSnapshot, _ ...float64) string {
 	if !s.Fresh || s.Points == 0 {
 		return "unknown"
 	}
-	if s.MinEngineRunning < kpiActiveRunningMin || utilMedian < kpiActiveUtilMedianPct {
+	if s.MinEngineRunning < kpiActiveRunningMin {
 		return "not_active"
 	}
 	return "active"

@@ -6,18 +6,18 @@ import (
 )
 
 // The active gate is a two-class decision: active or not_active, with unknown
-// when there are no fresh vLLM metrics. It requires every engine to have a
-// latest running value >= 1 AND the node's aicore_util median >= 25%.
+// when there are no fresh vLLM metrics. It requires every DP engine's in-window
+// running samples to be >= 1; aicore_util does not participate in active gating.
 func TestClassifyLoadActiveGate(t *testing.T) {
 	fresh := loadSnapshot{Fresh: true, Points: 10, MinEngineRunning: 1}
 	if got := classifyLoad(fresh, 50); got != "active" {
 		t.Fatalf("classifyLoad(fresh, 50) = %q, want active", got)
 	}
-	if got := classifyLoad(fresh, 24.9); got != "not_active" {
-		t.Fatalf("classifyLoad(fresh, 24.9) = %q, want not_active", got)
+	if got := classifyLoad(fresh, 24.9); got != "active" {
+		t.Fatalf("classifyLoad(fresh, 24.9) = %q, want active (util gate removed)", got)
 	}
-	if got := classifyLoad(fresh, 25); got != "active" {
-		t.Fatalf("classifyLoad(fresh, 25) = %q, want active", got)
+	if got := classifyLoad(fresh, 0); got != "active" {
+		t.Fatalf("classifyLoad(fresh, 0) = %q, want active (util gate removed)", got)
 	}
 	noRunning := loadSnapshot{Fresh: true, Points: 10, MinEngineRunning: 0.99}
 	if got := classifyLoad(noRunning, 90); got != "not_active" {

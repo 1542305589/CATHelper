@@ -38,7 +38,7 @@ business, daemon, node, ts, device, metrics(JSON)
 - `kpi_debug_detail` 每个周期保存 `devices × 3` 条明细行，每行包含该周期的原始状态（`anomaly/ok/missing/skipped`）和 `load_state`；时间戳统一使用归一化周期边界 `floor(now / period) × period`，同一周期所有设备/指标时间一致。Debug 模式返回全部行；非 Debug 详情返回该周期 `status=anomaly` 的单次异常行（旧轮次没有明细时回退到 `kpi_anomaly`）。
 - 连续异常按 `(business, node, device, metric)` 独立计数：只有该周期 `load_state=active` 且空间检测异常才 +1；正常、`not_active`、`unknown`、缺失或跳过都清零。
 - 连续计数达到 5 时，把异常写入 `kpi_anomaly`（报告）并触发一次 profiler；之后若仍连续异常，每个后续周期继续写入异常，直到恢复/清零。
-- `active` 使用与 KPI 检测相同的回溯周期窗口 `[latest-period, latest]`：vLLM 侧要求最新抓取在 60s 内、每个近 5 分钟内参与 metrics 的 DP engine 在窗口内至少有一个采样且窗口内**所有**采样的 `running >= 1`；KPI 侧对该窗口内样本按 device 聚合后取 `aicore_util` 中位数，要求 >= 25%。任一参与 engine 在窗口内无采样或抓取过期按 `unknown` 处理，任一采样 `running < 1` 按 `not_active` 处理。
+- `active` 使用与 KPI 检测相同的回溯周期窗口 `[latest-period, latest]`：vLLM 侧要求最新抓取在 60s 内、每个近 5 分钟内参与 metrics 的 DP engine 在窗口内至少有一个采样且窗口内**所有**采样的 `running >= 1`（不再检查 `aicore_util` 中位数）。任一参与 engine 在窗口内无采样或抓取过期按 `unknown` 处理，任一采样 `running < 1` 按 `not_active` 处理。
 - 改变 KPI 周期会清空当前内存中的连续异常计数。
 
 ## 4. 参考窗口
