@@ -282,11 +282,7 @@
     <div class="card" id="kpiChartCard" style="display:none;">
       <h2>最近 24h 曲线 <span id="kpiStepHint" class="muted"></span></h2>
       <div class="body">
-        <div class="tabs" id="kpiMetricTabs" style="padding:0; margin-bottom:10px;">
-          <button id="kpiMetricPower" onclick="setKPIMetric('power')">power</button>
-          <button id="kpiMetricUtil" class="active" onclick="setKPIMetric('aicore_util')">aicore_util</button>
-          <button id="kpiMetricFreq" onclick="setKPIMetric('aicore_freq')">aicore_freq</button>
-        </div>
+        <div class="tabs" id="kpiMetricTabs" style="padding:0; margin-bottom:10px;"></div>
         <div class="chart-box" style="height:320px;"><canvas id="kpiChart"></canvas></div>
         <div id="kpiChartEmpty" class="empty" style="display:none;">暂无 KPI 历史数据</div>
       </div>
@@ -680,7 +676,7 @@ async function loadKPIDetail(ts) {
   if (seq !== kpiLoadSeq) return;
   if (s) {
     try {
-      renderKPISeries(s.series || []);
+      renderKPISeries(s.series || [], s.metrics || []);
     } catch(e) {
       console.error('render KPI chart:', e);
       latestKPISeries = [];
@@ -702,7 +698,7 @@ async function setKPIStep() {
   try {
     const s = await getKPISeriesCached();
     if (seq !== kpiLoadSeq) return;
-    renderKPISeries(s.series || []);
+    renderKPISeries(s.series || [], s.metrics || []);
   } catch(e) {
     if (seq !== kpiLoadSeq) return;
     latestKPISeries = [];
@@ -810,21 +806,37 @@ function renderKPIDetail(d, ts) {
 }
 
 let kpiMetricMode = 'aicore_util';
+let kpiSeriesMetrics = [];
 let latestKPISeries = [];
 let kpiChart = null;
 
 function setKPIMetric(metric) {
   kpiMetricMode = metric;
-  $('kpiMetricPower').classList.toggle('active', metric === 'power');
-  $('kpiMetricUtil').classList.toggle('active', metric === 'aicore_util');
-  $('kpiMetricFreq').classList.toggle('active', metric === 'aicore_freq');
+  document.querySelectorAll('#kpiMetricTabs button').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.metric === metric);
+  });
   renderKPIChart();
+}
+
+function renderKPIMetricTabs(metrics) {
+  const wrap = $('kpiMetricTabs');
+  wrap.innerHTML = '';
+  (metrics || []).forEach(metric => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.metric = metric;
+    btn.textContent = metric;
+    btn.classList.toggle('active', metric === kpiMetricMode);
+    btn.onclick = () => setKPIMetric(metric);
+    wrap.appendChild(btn);
+  });
 }
 
 let kpiRenderedSeriesKey = '';
 
-function kpiSeriesKey(series) {
-  return (series || []).map(s => {
+function kpiSeriesKey(series, metrics) {
+  const metricKey = (metrics || []).join(',');
+  return metricKey + '|' + (series || []).map(s => {
     const pts = s.points || [];
     const first = pts.length ? pts[0].ts : 0;
     const last = pts.length ? pts[pts.length - 1].ts : 0;
@@ -832,9 +844,15 @@ function kpiSeriesKey(series) {
   }).join(';');
 }
 
-function renderKPISeries(series) {
+function renderKPISeries(series, metrics) {
   const next = series || [];
-  const key = kpiSeriesKey(next);
+  const nextMetrics = metrics || [];
+  kpiSeriesMetrics = nextMetrics;
+  if (!nextMetrics.includes(kpiMetricMode)) {
+    kpiMetricMode = nextMetrics.includes('aicore_util') ? 'aicore_util' : (nextMetrics[0] || '');
+  }
+  renderKPIMetricTabs(nextMetrics);
+  const key = kpiSeriesKey(next, nextMetrics);
   latestKPISeries = next;
   if (key === kpiRenderedSeriesKey) return;
   kpiRenderedSeriesKey = key;
@@ -893,7 +911,10 @@ function renderKPIChart() {
     return {
       label: (multiNode ? s.node + ' ' : '') + 'device ' + s.device,
       data: downsampleLTTB(
-        (s.points || []).filter(p => p[kpiMetricMode] != null).map(p => ({ x: p.ts, y: p[kpiMetricMode] })),
+        (s.points || []).map(p => {
+          const v = p.values ? p.values[kpiMetricMode] : p[kpiMetricMode];
+          return v == null ? null : { x: p.ts, y: v };
+        }).filter(Boolean),
         600
       ),
       borderColor: color,
@@ -909,6 +930,7 @@ function renderKPIChart() {
     if (kpiChart) { kpiChart.destroy(); kpiChart = null; }
     $('kpiChart').style.display = 'none';
     $('kpiChartEmpty').style.display = 'block';
+    $('kpiChartEmpty').textContent = '暂无 KPI 历史数据';
     return;
   }
   $('kpiChart').style.display = '';

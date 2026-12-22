@@ -70,6 +70,49 @@ func TestKPIIngestAndQuery(t *testing.T) {
 	}
 }
 
+func TestKPISeriesUsesSelectedMetrics(t *testing.T) {
+	c := newKPITestCenter(t)
+	if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{
+		Ts: 1000,
+		Vals: map[string]map[string]float64{
+			"0": {"temp": 40, "custom_metric": 7, "power": 100},
+		},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.SetMetricFilter("biz", []string{"temp", "custom_metric"}); err != nil {
+		t.Fatal(err)
+	}
+	rr := serveCenter(c, http.MethodGet, "/center/business/biz/console/kpi/series?ts=1000&hours=1&step=1", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("series status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Metrics []string `json:"metrics"`
+		Series  []struct {
+			Node   string `json:"node"`
+			Device int    `json:"device"`
+			Points []struct {
+				Ts     int64              `json:"ts"`
+				Values map[string]float64 `json:"values"`
+			} `json:"points"`
+		} `json:"series"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Metrics) != 2 || resp.Metrics[0] != "temp" || resp.Metrics[1] != "custom_metric" {
+		t.Fatalf("series metrics = %v, want selected [temp custom_metric]", resp.Metrics)
+	}
+	if len(resp.Series) != 1 || len(resp.Series[0].Points) != 1 {
+		t.Fatalf("series = %+v, want one point", resp.Series)
+	}
+	values := resp.Series[0].Points[0].Values
+	if values["temp"] != 40 || values["custom_metric"] != 7 || len(values) != 2 {
+		t.Fatalf("series values = %v, want only selected metrics", values)
+	}
+}
+
 func TestKPIMetricFilterAPI(t *testing.T) {
 	c := newKPITestCenter(t)
 	if _, err := c.kpi.Insert("biz", "d1", "node-a", []kpiSample{{

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1001,26 +1002,27 @@ func (s *kpiStore) DebugDetails(business string, ts int64) ([]kpiDebugRow, error
 	return out, nil
 }
 
-// kpiSeriesRow is one downsampled (1-minute) chart point.
+// kpiSeriesRow is one downsampled chart point with dynamic metric values.
 type kpiSeriesRow struct {
-	Node   string
-	Device int
-	Ts     int64
-	Power  *float64
-	Util   *float64
-	Freq   *float64
+	Node    string
+	Device  int
+	Ts      int64
+	Metrics map[string]float64
 }
 
-// Series returns downsampled KPI points for a business in [from, to]. step is the
-// bucket size in seconds (5 = raw 5s samples, 60 = 1-minute buckets).
-func (s *kpiStore) Series(business string, from, to int64, step int64) ([]kpiSeriesRow, error) {
+// SeriesMetrics returns downsampled KPI points for the requested metrics in
+// [from, to]. step is the bucket size in seconds.
+func (s *kpiStore) SeriesMetrics(business string, from, to, step int64, metrics []string) ([]kpiSeriesRow, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("kpi store disabled")
+	}
+	if len(metrics) == 0 {
+		return []kpiSeriesRow{}, nil
 	}
 	if step <= 0 {
 		step = 5
 	}
-	cacheKey := business + "|" + strconv.FormatInt(step, 10) + "|" + strconv.FormatInt(from/step, 10)
+	cacheKey := business + "|" + strconv.FormatInt(step, 10) + "|" + strconv.FormatInt(from/step, 10) + "|" + strings.Join(metrics, ",")
 	s.seriesMu.Lock()
 	if e, ok := s.seriesCache[cacheKey]; ok && time.Since(e.at) < 30*time.Second {
 		rows := e.rows
@@ -1028,42 +1030,63 @@ func (s *kpiStore) Series(business string, from, to int64, step int64) ([]kpiSer
 		return rows, nil
 	}
 	s.seriesMu.Unlock()
-	rows, err := s.db.Query(`SELECT node, device, (ts / ?) * ? AS bucket,
-		AVG(json_extract(metrics, '$.power')),
-		AVG(json_extract(metrics, '$.aicore_util')),
-		AVG(json_extract(metrics, '$.aicore_freq'))
-		FROM kpi_samples
-		WHERE business = ? AND ts >= ? AND ts <= ?
-		GROUP BY node, device, bucket
-		ORDER BY node, device, bucket`, step, step, business, from, to)
+
+	placeholders := make([]string, len(metrics))
+	args := make([]any, 0, 5+len(metrics))
+	args = append(args, step, step, business, from, to)
+	for i, metric := range metrics {
+		placeholders[i] = "?"
+		args = append(args, metric)
+	}
+	query := `SELECT k.node, k.device, (k.ts / ?) * ? AS bucket, j.key, AVG(j.value)
+		FROM kpi_samples k, json_each(k.metrics) j
+		WHERE k.business = ? AND k.ts >= ? AND k.ts <= ?
+			AND j.type IN ('integer', 'real')
+			AND j.key IN (` + strings.Join(placeholders, ",") + `)
+		GROUP BY k.node, k.device, bucket, j.key
+		ORDER BY k.node, k.device, bucket, j.key`
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]kpiSeriesRow, 0)
+	type key struct {
+		node   string
+		device int
+		ts     int64
+	}
+	byKey := make(map[key]*kpiSeriesRow)
 	for rows.Next() {
-		var row kpiSeriesRow
-		var power, util, freq sql.NullFloat64
-		if err := rows.Scan(&row.Node, &row.Device, &row.Ts, &power, &util, &freq); err != nil {
+		var node, metric string
+		var device, bucket int64
+		var avg float64
+		if err := rows.Scan(&node, &device, &bucket, &metric, &avg); err != nil {
 			return nil, err
 		}
-		if power.Valid {
-			v := power.Float64
-			row.Power = &v
+		k := key{node: node, device: int(device), ts: bucket}
+		row := byKey[k]
+		if row == nil {
+			row = &kpiSeriesRow{Node: node, Device: int(device), Ts: bucket, Metrics: make(map[string]float64)}
+			byKey[k] = row
 		}
-		if util.Valid {
-			v := util.Float64
-			row.Util = &v
-		}
-		if freq.Valid {
-			v := freq.Float64
-			row.Freq = &v
-		}
-		out = append(out, row)
+		row.Metrics[metric] = avg
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	out := make([]kpiSeriesRow, 0, len(byKey))
+	for _, row := range byKey {
+		out = append(out, *row)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Node != out[j].Node {
+			return out[i].Node < out[j].Node
+		}
+		if out[i].Device != out[j].Device {
+			return out[i].Device < out[j].Device
+		}
+		return out[i].Ts < out[j].Ts
+	})
 	s.seriesMu.Lock()
 	if len(s.seriesCache) >= 64 {
 		s.seriesCache = make(map[string]kpiSeriesCacheEntry)
@@ -1071,6 +1094,16 @@ func (s *kpiStore) Series(business string, from, to int64, step int64) ([]kpiSer
 	s.seriesCache[cacheKey] = kpiSeriesCacheEntry{at: time.Now(), rows: out}
 	s.seriesMu.Unlock()
 	return out, nil
+}
+
+// Series returns downsampled KPI points for the business's currently selected
+// metric filter.
+func (s *kpiStore) Series(business string, from, to, step int64) ([]kpiSeriesRow, error) {
+	metrics, err := s.MetricFilter(business)
+	if err != nil {
+		return nil, err
+	}
+	return s.SeriesMetrics(business, from, to, step, metrics)
 }
 
 // clearSeriesCache drops cached chart series after a write.

@@ -487,10 +487,11 @@ func (c *Center) handleBusinessKPINSigma(w http.ResponseWriter, r *http.Request)
 }
 
 type kpiSeriesPoint struct {
-	Ts    int64    `json:"ts"`
-	Power *float64 `json:"power,omitempty"`
-	Util  *float64 `json:"aicore_util,omitempty"`
-	Freq  *float64 `json:"aicore_freq,omitempty"`
+	Ts     int64              `json:"ts"`
+	Values map[string]float64 `json:"values,omitempty"`
+	Power  *float64           `json:"power,omitempty"`
+	Util   *float64           `json:"aicore_util,omitempty"`
+	Freq   *float64           `json:"aicore_freq,omitempty"`
 }
 
 type kpiSeries struct {
@@ -528,7 +529,27 @@ func (c *Center) handleBusinessKPISeries(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	from := end - hours*3600
-	rows, err := c.kpi.Series(name, from, end, step)
+	selected, err := c.kpi.MetricFilter(name)
+	if err != nil {
+		http.Error(w, "query kpi metric filter: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	uploaded, err := c.kpi.MetricNames(name)
+	if err != nil {
+		http.Error(w, "query kpi metric options: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	uploadedSet := make(map[string]bool, len(uploaded))
+	for _, metric := range uploaded {
+		uploadedSet[metric] = true
+	}
+	metrics := make([]string, 0, len(selected))
+	for _, metric := range selected {
+		if uploadedSet[metric] {
+			metrics = append(metrics, metric)
+		}
+	}
+	rows, err := c.kpi.SeriesMetrics(name, from, end, step, metrics)
 	if err != nil {
 		http.Error(w, "query kpi series: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -566,9 +587,20 @@ func (c *Center) handleBusinessKPISeries(w http.ResponseWriter, r *http.Request)
 			s = &kpiSeries{Node: row.Node, Device: row.Device}
 			seriesMap[key] = s
 		}
-		s.Points = append(s.Points, kpiSeriesPoint{
-			Ts: row.Ts, Power: row.Power, Util: row.Util, Freq: row.Freq,
-		})
+		pt := kpiSeriesPoint{Ts: row.Ts, Values: row.Metrics}
+		if v, ok := row.Metrics["power"]; ok {
+			v := v
+			pt.Power = &v
+		}
+		if v, ok := row.Metrics["aicore_util"]; ok {
+			v := v
+			pt.Util = &v
+		}
+		if v, ok := row.Metrics["aicore_freq"]; ok {
+			v := v
+			pt.Freq = &v
+		}
+		s.Points = append(s.Points, pt)
 	}
 	out := make([]*kpiSeries, 0, len(seriesMap))
 	for _, s := range seriesMap {
@@ -580,7 +612,7 @@ func (c *Center) handleBusinessKPISeries(w http.ResponseWriter, r *http.Request)
 		}
 		return out[i].Device < out[j].Device
 	})
-	writeJSON(w, map[string]any{"business": name, "from": from, "to": end, "series": out})
+	writeJSON(w, map[string]any{"business": name, "from": from, "to": end, "metrics": metrics, "series": out})
 }
 
 func parseInt64Query(r *http.Request, key string, def int64) (int64, error) {
