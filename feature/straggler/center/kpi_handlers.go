@@ -85,6 +85,14 @@ func (c *Center) handleBusinessKPIDevices(w http.ResponseWriter, r *http.Request
 		http.Error(w, "query kpi devices: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if len(nodes) == 0 {
+		c.refreshKPIMetadata(name)
+		nodes, err = c.kpi.Devices(name)
+		if err != nil {
+			http.Error(w, "query kpi devices: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 	writeJSON(w, map[string]any{"business": name, "nodes": nodes})
 }
 
@@ -105,14 +113,22 @@ func (c *Center) handleBusinessKPIFilterGet(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "query kpi filter: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	metrics, err := c.kpi.MetricFilter(name)
-	if err != nil {
-		http.Error(w, "query kpi metric filter: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
 	options, err := c.kpi.MetricNames(name)
 	if err != nil {
 		http.Error(w, "query kpi metric options: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if len(options) == 0 {
+		c.refreshKPIMetadata(name)
+		options, err = c.kpi.MetricNames(name)
+		if err != nil {
+			http.Error(w, "query kpi metric options: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	metrics, err := c.kpi.MetricFilter(name)
+	if err != nil {
+		http.Error(w, "query kpi metric filter: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	writeJSON(w, map[string]any{

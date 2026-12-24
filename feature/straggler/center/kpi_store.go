@@ -135,6 +135,12 @@ func newKPIStore(path string, logf func(format string, args ...any)) (*kpiStore,
 		`CREATE INDEX IF NOT EXISTS idx_kpi_agg_business_ts ON kpi_aggregated_samples(business, ts)`,
 		`CREATE INDEX IF NOT EXISTS idx_kpi_agg_node_ts ON kpi_aggregated_samples(business, node, ts)`,
 		`CREATE INDEX IF NOT EXISTS idx_kpi_agg_device_ts ON kpi_aggregated_samples(business, node, device, ts)`,
+		`CREATE TABLE IF NOT EXISTS kpi_device_inventory (
+			business TEXT NOT NULL,
+			node TEXT NOT NULL,
+			device INTEGER NOT NULL,
+			PRIMARY KEY (business, node, device)
+		)`,
 		`CREATE TABLE IF NOT EXISTS kpi_meta (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
@@ -409,6 +415,75 @@ func (s *kpiStore) InsertAggregated(sample kpiAggregateSample) (int, error) {
 	}
 	s.clearSeriesCache()
 	return rows, nil
+}
+
+// InsertMetricNames records metric names observed in daemon metadata before
+// any aggregate row exists, so the filter API can render/validate options.
+func (s *kpiStore) InsertMetricNames(business string, names []string) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("kpi store disabled")
+	}
+	if business == "" || len(names) == 0 {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO kpi_metric_names (business, metric) VALUES (?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		if _, err := stmt.Exec(business, name); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ReplaceNodeDevices replaces the cached device inventory for one node from a
+// live daemon metadata pull.
+func (s *kpiStore) ReplaceNodeDevices(business, node string, devices []int) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("kpi store disabled")
+	}
+	if business == "" || node == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM kpi_device_inventory WHERE business = ? AND node = ?`, business, node); err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO kpi_device_inventory (business, node, device) VALUES (?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	seen := make(map[int]bool, len(devices))
+	for _, device := range devices {
+		if device < 0 || seen[device] {
+			continue
+		}
+		seen[device] = true
+		if _, err := stmt.Exec(business, node, device); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // AggregatedCycle returns the aggregated device rows stored for one business at
@@ -695,17 +770,20 @@ func (s *kpiStore) Devices(business string) ([]kpiFilter, error) {
 		return nil, fmt.Errorf("kpi store disabled")
 	}
 	table := s.kpiTable(business)
-	query := fmt.Sprintf(`SELECT DISTINCT k.node, k.device
-		FROM %[1]s k
-		JOIN (
-			SELECT daemon, node, device, MAX(ts) AS max_ts
-			FROM %[1]s WHERE business = ?
-			GROUP BY daemon, node, device
-		) m ON k.daemon = m.daemon AND k.node = m.node
-			AND k.device = m.device AND k.ts = m.max_ts
-		WHERE k.business = ?
-		ORDER BY k.node, k.device`, table)
-	rows, err := s.db.Query(query, business, business)
+	query := fmt.Sprintf(`SELECT node, device FROM (
+			SELECT DISTINCT k.node AS node, k.device AS device
+			FROM %[1]s k
+			JOIN (
+				SELECT daemon, node, device, MAX(ts) AS max_ts
+				FROM %[1]s WHERE business = ?
+				GROUP BY daemon, node, device
+			) m ON k.daemon = m.daemon AND k.node = m.node
+				AND k.device = m.device AND k.ts = m.max_ts
+			WHERE k.business = ?
+			UNION
+			SELECT node, device FROM kpi_device_inventory WHERE business = ?
+		) ORDER BY node, device`, table)
+	rows, err := s.db.Query(query, business, business, business)
 	if err != nil {
 		return nil, err
 	}
@@ -890,6 +968,9 @@ func (s *kpiStore) DeleteBusiness(business string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kpi_aggregated_samples WHERE business = ?`, business); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM kpi_device_inventory WHERE business = ?`, business); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kpi_card_filter WHERE business = ?`, business); err != nil {

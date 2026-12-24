@@ -227,6 +227,106 @@ func TestCenterPullMissingDaemonResetsStreak(t *testing.T) {
 	}
 }
 
+func TestKPIDevicesAndFilterRefreshFromDaemonsWhenStoreEmpty(t *testing.T) {
+	newMock := func() (*httptest.Server, *map[string]any) {
+		var mu sync.Mutex
+		var body map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/daemon/kpi/aggregate" {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Header.Get("X-Match-Key") != "meta-key" {
+				http.Error(w, "bad key", http.StatusForbidden)
+				return
+			}
+			mu.Lock()
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
+				Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 3,
+				MetricNames: []string{"power", "aicore_util", "temp", "python_gc_gen0_1m_rate"},
+				Vals: map[string]map[string]float64{
+					"0":     {"power": 100, "aicore_util": 50, "temp": 40},
+					"1":     {"power": 110, "aicore_util": 50, "temp": 41},
+					"11804": {"python_gc_gen0_1m_rate": 0.5, "rss": 100},
+				},
+			})
+		}))
+		return srv, &body
+	}
+	newCenter := func(srv *httptest.Server) (*Center, *Business) {
+		c := New(Config{DataDir: t.TempDir(), Port: 1})
+		t.Cleanup(func() { _ = c.kpi.Close() })
+		d := daemonFromTestServer(t, srv, "meta-key")
+		b := &Business{Name: "biz", KPIDetectIntervalSec: 10, Daemons: []*Daemon{d}}
+		c.biz["biz"] = b
+		return c, b
+	}
+
+	// Devices endpoint has no stored rows yet: it must pull once from daemon.
+	srv, body := newMock()
+	c, _ := newCenter(srv)
+	rr := serveCenter(c, http.MethodGet, "/center/business/biz/kpi/devices", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("devices status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var devResp struct {
+		Nodes []kpiFilter `json:"nodes"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &devResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(devResp.Nodes) != 1 || len(devResp.Nodes[0].Devices) != 3 {
+		t.Fatalf("nodes = %+v, want refreshed node with devices 0,1,11804", devResp.Nodes)
+	}
+	if devResp.Nodes[0].Devices[0] != 0 || devResp.Nodes[0].Devices[1] != 1 || devResp.Nodes[0].Devices[2] != 11804 {
+		t.Fatalf("devices = %v, want sorted [0 1 11804]", devResp.Nodes[0].Devices)
+	}
+	if (*body)["window_sec"] != float64(10) {
+		t.Fatalf("metadata pull body = %v, want window_sec 10", *body)
+	}
+	// Devices pulled metadata should also populate the persistent metric index
+	// so saving a metric filter works before the first detection cycle.
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi/filter", `{"metrics":["temp"]}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("save metric filter after devices refresh status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	srv.Close()
+
+	// Filter endpoint itself must refresh when metric options are still empty.
+	srv2, _ := newMock()
+	c2, _ := newCenter(srv2)
+	rr = serveCenter(c2, http.MethodGet, "/center/business/biz/kpi/filter", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("filter status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var filterResp struct {
+		Filters       []kpiFilter `json:"filters"`
+		Metrics       []string    `json:"metrics"`
+		MetricOptions []string    `json:"metric_options"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &filterResp); err != nil {
+		t.Fatal(err)
+	}
+	foundTemp := false
+	for _, name := range filterResp.MetricOptions {
+		if name == "temp" {
+			foundTemp = true
+		}
+	}
+	if !foundTemp {
+		t.Fatalf("metric_options = %v, want temp from live daemon metadata", filterResp.MetricOptions)
+	}
+	if len(filterResp.Metrics) == 0 {
+		t.Fatalf("default metrics = %v, want intersection with refreshed uploaded metrics", filterResp.Metrics)
+	}
+	rr = serveCenter(c2, http.MethodPost, "/center/business/biz/kpi/filter", `{"metrics":["temp"]}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("save metric filter after filter refresh status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestCenterPullStaleDaemonWindowSkipsAndResetsStreak(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(kpiAggregateResponse{

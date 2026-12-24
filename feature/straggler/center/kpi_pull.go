@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-const kpiAggregatePullTimeout = 10 * time.Second
+const (
+	kpiAggregatePullTimeout = 10 * time.Second
+	kpiMetadataPullTimeout  = 3 * time.Second
+)
 
 // kpiAggregateResponse mirrors the daemon's /daemon/kpi/aggregate response.
 type kpiAggregateResponse struct {
@@ -160,7 +165,113 @@ func (c *Center) resetMissingKPIDaemon(business, daemon string) {
 	}
 }
 
+// refreshKPIMetadata pulls lightweight live metadata from matched daemons when
+// the center has no stored KPI data yet (typically before the first detection
+// cycle). With passive pull, no rows exist until a detection tick; without this
+// the filter modal would show "no latest KPI data" and no metric options even
+// though daemons already have raw KPI data. It records metric names and the
+// device inventory without inserting a fake detection cycle.
+func (c *Center) refreshKPIMetadata(business string) {
+	if c.kpi == nil {
+		return
+	}
+	c.mu.Lock()
+	b := c.biz[business]
+	targets := make([]kpiPullTarget, 0)
+	intervalSec := int64(defaultKPIDetectInterval.Seconds())
+	if b != nil {
+		intervalSec = int64(kpiBusinessInterval(b, c.cfg.KPIDetectInterval).Seconds())
+		for _, d := range b.Daemons {
+			targets = append(targets, kpiPullTarget{
+				addr:    d.Addr(),
+				baseURL: d.BaseURL(),
+				key:     d.Key,
+			})
+		}
+	}
+	c.mu.Unlock()
+	if b == nil || len(targets) == 0 {
+		return
+	}
+	if intervalSec < 5 {
+		intervalSec = int64(defaultKPIDetectInterval.Seconds())
+	}
+
+	results := make([]kpiPullResult, len(targets))
+	var wg sync.WaitGroup
+	for i := range targets {
+		wg.Add(1)
+		go func(i int, target kpiPullTarget) {
+			defer wg.Done()
+			results[i].target = target
+			if target.key == "" {
+				results[i].err = fmt.Errorf("daemon is not matched")
+				return
+			}
+			results[i].resp, results[i].err = pullDaemonKPIAggregateWithTimeout(
+				target.baseURL, target.key, intervalSec, kpiMetadataPullTimeout)
+		}(i, targets[i])
+	}
+	wg.Wait()
+
+	devicesByNode := make(map[string]map[int]bool)
+	metricSet := make(map[string]bool)
+	for _, result := range results {
+		if result.err != nil {
+			continue
+		}
+		node := kpiNodeLabel(result.resp.Node, result.target.addr)
+		devices := devicesByNode[node]
+		if devices == nil {
+			devices = make(map[int]bool)
+			devicesByNode[node] = devices
+		}
+		for deviceKey, metrics := range result.resp.Vals {
+			if device, err := strconv.Atoi(deviceKey); err == nil && device >= 0 {
+				devices[device] = true
+			}
+			for metric := range metrics {
+				if metric != "" {
+					metricSet[metric] = true
+				}
+			}
+		}
+		for _, metric := range result.resp.MetricNames {
+			if metric != "" {
+				metricSet[metric] = true
+			}
+		}
+	}
+	if len(metricSet) > 0 {
+		names := make([]string, 0, len(metricSet))
+		for name := range metricSet {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		if err := c.kpi.InsertMetricNames(business, names); err != nil {
+			c.logf("KPI metadata: store metric names business=%s: %v", business, err)
+		}
+	}
+	for node, set := range devicesByNode {
+		if len(set) == 0 {
+			continue
+		}
+		devices := make([]int, 0, len(set))
+		for device := range set {
+			devices = append(devices, device)
+		}
+		sort.Ints(devices)
+		if err := c.kpi.ReplaceNodeDevices(business, node, devices); err != nil {
+			c.logf("KPI metadata: store devices business=%s node=%s: %v", business, node, err)
+		}
+	}
+}
+
 func pullDaemonKPIAggregate(baseURL, key string, windowSec int64) (kpiAggregateResponse, error) {
+	return pullDaemonKPIAggregateWithTimeout(baseURL, key, windowSec, kpiAggregatePullTimeout)
+}
+
+func pullDaemonKPIAggregateWithTimeout(baseURL, key string, windowSec int64, timeout time.Duration) (kpiAggregateResponse, error) {
 	var resp kpiAggregateResponse
 	body, err := json.Marshal(struct {
 		WindowSec int64 `json:"window_sec"`
@@ -175,7 +286,7 @@ func pullDaemonKPIAggregate(baseURL, key string, windowSec int64) (kpiAggregateR
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Match-Key", key)
-	client := &http.Client{Timeout: kpiAggregatePullTimeout}
+	client := &http.Client{Timeout: timeout}
 	httpResp, err := client.Do(req)
 	if err != nil {
 		return resp, err

@@ -240,6 +240,7 @@ value, median, mad, z, created_at
 
 - KPI 检测周期是业务字段 `kpi_interval_sec`，添加业务时设置，也可通过 `POST /center/business/{name}/kpi_interval` 修改为 `{"interval_sec":10}`（5–86400）。
 - 业务级指标过滤通过 `GET/POST /center/business/{name}/kpi/filter` 读取/保存：GET 返回 `metrics` 与 `metric_options`（按该业务守护进程上报的聚合结果/`metric_names` 动态提取的指标名，兼容旧 `kpi_samples` 历史）；POST 传 `{"metrics":[...]}` 保存勾选指标（空数组表示不检测任何指标，上报数据中不存在的指标名返回 400）。保存后会清空内存中的连续异常计数。
+- 由于 KPI 已改为中心被动拉取，新业务首次检测前中心 SQLite 还没有聚合行；此时打开 `GET /center/business/{name}/kpi/devices` 或 `GET /center/business/{name}/kpi/filter` 且本地无数据时，中心会主动向已匹配守护进程请求一次当前窗口聚合元数据，并缓存设备清单（`kpi_device_inventory`）与指标名（`kpi_metric_names`），不写入伪造检测轮次；因此首次打开过滤弹窗即可看到可选 device/指标并保存。
 - 连续异常阈值可通过 `POST /center/business/{name}/kpi_band` 的 `persist_count` 字段（或 `kpi_anomaly_persist_count` 别名）调整，范围 1–1000；业务状态返回 `kpi_anomaly_persist_count`。
 - `kpi_report_interval_sec` / `report_interval_sec` 仅为兼容保留，接口仍接受但忽略。
 - 业务添加/控制台里的 `interval_sec` 是 profiler 周期，不是 KPI 周期。
