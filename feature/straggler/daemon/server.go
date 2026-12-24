@@ -45,6 +45,7 @@ func (d *Daemon) httpServer() *http.Server {
 	mux.HandleFunc("POST /daemon/thresholds", d.handleDaemonSetThresholds)
 	mux.HandleFunc("POST /daemon/trigger", d.handleDaemonTrigger)
 	mux.HandleFunc("POST /daemon/match", d.handleDaemonMatch)
+	mux.HandleFunc("POST /daemon/kpi/aggregate", d.handleDaemonKPIAggregate)
 	mux.HandleFunc("POST /daemon/unmatch", d.handleDaemonUnmatch)
 	mux.HandleFunc("GET /daemon/match_status", d.handleDaemonMatchStatus)
 	mux.HandleFunc("GET /straggler/progress/{id}", d.handleProgressByID)
@@ -552,14 +553,15 @@ func (d *Daemon) handleDaemonStop(w http.ResponseWriter, r *http.Request) {
 // center can compute the report timeout.
 func (d *Daemon) handleDaemonMatch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		CenterAddr  string `json:"center_addr"`
-		Key         string `json:"key"`
-		Business    string `json:"business"`
-		Daemon      string `json:"daemon"`
-		IntervalSec int64  `json:"interval_sec"`
+		CenterAddr     string `json:"center_addr"`
+		Key            string `json:"key"`
+		Business       string `json:"business"`
+		Daemon         string `json:"daemon"`
+		IntervalSec    int64  `json:"interval_sec"`
+		KPIIntervalSec int64  `json:"kpi_interval_sec"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.CenterAddr == "" || req.Key == "" {
-		http.Error(w, `invalid body: {"center_addr","key","business","daemon","interval_sec"}`, http.StatusBadRequest)
+		http.Error(w, `invalid body: {"center_addr","key","business","daemon","interval_sec","kpi_interval_sec"}`, http.StatusBadRequest)
 		return
 	}
 	// The center may self-report a loopback/unspecified host; override the host
@@ -568,6 +570,7 @@ func (d *Daemon) handleDaemonMatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
+	d.SetKPIInterval(req.KPIIntervalSec)
 	writeJSON(w, map[string]any{
 		"status":                "matched",
 		"collect_wait":          int64(d.cfg.CollectWait.Seconds()),

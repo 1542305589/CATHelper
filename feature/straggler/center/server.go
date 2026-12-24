@@ -876,15 +876,17 @@ func (c *Center) tryMatch(b *Business, d *Daemon) {
 	}
 	key := randomKey()
 	d.Key = key
+	kpiIntervalSec := int64(kpiBusinessInterval(b, c.cfg.KPIDetectInterval).Seconds())
 	c.save()
 	c.mu.Unlock()
 
 	body := map[string]any{
-		"center_addr":  c.selfURL(),
-		"key":          key,
-		"business":     b.Name,
-		"daemon":       d.Addr(),
-		"interval_sec": int64(c.businessInterval(b).Seconds()),
+		"center_addr":      c.selfURL(),
+		"key":              key,
+		"business":         b.Name,
+		"daemon":           d.Addr(),
+		"interval_sec":     int64(c.businessInterval(b).Seconds()),
+		"kpi_interval_sec": kpiIntervalSec,
 	}
 	resp, err := doJSON(http.MethodPost, d.BaseURL()+"/daemon/match", body, "")
 

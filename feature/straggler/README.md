@@ -85,7 +85,7 @@ python3 -c "import msmonitor; print('mindstudio_monitor OK')"
 
 ### 2.1 在容器/hostOS 内拉起慢节点的守护进程
 
-在训练容器内或 hostOS 上常驻拉起守护进程，周期性自动完成 Profiler 采集→检测；配 `--kpi-dir` 时只把原始 KPI 样本转发给中心，由中心独立做 KPI 检测。结果经 HTTP 查询（见[四、HTTP 接口（守护进程）](#四http-接口守护进程)）。前置：已跑 `bash build.sh`（见 1.2）；训练进程以 `MSMONITOR_USE_DAEMON=1` 启动（见 2.2）；准备 `--profiler-dir`（采集落盘根，可空目录）：
+在训练容器内或 hostOS 上常驻拉起守护进程，周期性自动完成 Profiler 采集→检测；配 `--kpi-dir` 时守护进程保留本地原始 KPI JSONL，并在中心 KPI 检测时按窗口聚合后供中心拉取，由中心独立做 KPI 检测。结果经 HTTP 查询（见[四、HTTP 接口（守护进程）](#四http-接口守护进程)）。前置：已跑 `bash build.sh`（见 1.2）；训练进程以 `MSMONITOR_USE_DAEMON=1` 启动（见 2.2）；准备 `--profiler-dir`（采集落盘根，可空目录）：
 
 ```bash
 cd feature/straggler
@@ -105,7 +105,7 @@ cd feature/straggler
 | 参数 | 必需 | 默认 | 说明 |
 |------|------|------|------|
 | `--profiler-dir` | 是 | — | dyno 采集落盘根目录（传给 dyno 的 `--log-file`） |
-| `--kpi-dir` | 否 | — | KPI 原始样本目录（CATMonitor JSONL）；守护进程只转发给中心，本地不做 KPI 检测 |
+| `--kpi-dir` | 否 | — | KPI 原始样本目录（CATMonitor JSONL）；守护进程本地保留原始样本并响应中心的窗口聚合拉取，本地不做 KPI 检测 |
 | `--interval` | 否 | 600 | 检测周期（秒，≥60） |
 | `--collect-wait` | 否 | 60 | dyno 触发成功后的等待秒数 |
 | `--profiler-iterations` | 否 | 3 | dyno nputrace 每轮采集迭代数（>=1 任意，无上限） |
@@ -119,7 +119,7 @@ cd feature/straggler
 
 **启动后行为**：
 - 拉起 dynolog、启动 HTTP 服务；首个周期在 `--interval` 之后运行（想立即跑一轮用 `POST /daemon/trigger`）。
-- 匹配到中心节点后，高频检测 `--kpi-dir` 最新文件的追加内容，只把带 `vals` 的 NPU 样本事件驱动上报到 `POST /center/kpi/{business}/{daemon}`（不再暴露 Prometheus `/kpi/metrics`）。未匹配时只推进 offset 并丢弃新增行，不缓存；匹配后从当前时刻开始上报，不会补发历史。
+- 配 `--kpi-dir` 时后台持续跟踪 `straggler_kpi_*.jsonl` 并保留本地原始样本与最近内存缓存；中心触发 KPI 检测时调用 `POST /daemon/kpi/aggregate`（`X-Match-Key` 鉴权，请求带权威 `window_sec`），守护进程按自己本地最新样本时间戳聚合 `[latest-window_sec, latest]` 返回，不再向中心高频上报 5s 原始点（兼容保留旧 `POST /center/kpi/{business}/{daemon}` 接口但新版本不调用）。守护进程不再暴露 Prometheus `/kpi/metrics`。
 - 每轮开始先清空并重建 `--profiler-dir`（dyno 随后写入），周期结束再删除整个目录，防止 `collect_wait` 之后才到达的数据泄漏到下一轮。开启 `--dump-profiler-data` 时，会在删除前把原始数据复制到结果目录；复制失败会保留原目录供当轮排查，下一轮开始时清掉。历史遗留的 `.stale-*` 目录启动时只会告警，不会自动删除。`--profiler-dir` 不应是挂载点。
 - `--dump-profiler-data` 是 debug 开关：不设保留份数、不做磁盘检查、不自动清理，可能很快占满磁盘；需要人工清理。开启时 `POST /daemon/stop` 不会删除 `daemon_results`，避免丢掉证据。
 - `Ctrl-C` / `SIGTERM` 优雅退出：停 HTTP、等当轮周期结束（≤10 分钟）、杀掉自己拉起的 dynolog。
@@ -164,7 +164,7 @@ curl -s -X POST localhost:8080/daemon/trigger -H 'Content-Type: application/json
 dyno 触发采集 → 校验生效(commandStatus=effective + 命中 vllm) → 等待 collect-wait →
 python analyse 转 .db（覆盖根下所有 rank）→ dataparse 解析 →
 Profiler 检测(整个根目录) → 合并 JSON + meta 落盘 daemon_results/<start>/ →
-（--kpi-dir 的后台 KPI tailer 持续把原始样本转发给中心做 KPI 检测）→
+（--kpi-dir 的后台本地缓存持续保留原始样本，中心 KPI 检测时拉取窗口聚合值）→
 周期结束删除整个 profiler-dir
 ```
 
@@ -332,7 +332,8 @@ CSV/JSONL 解析 → 10 秒聚合 → 空间检测(最后一点 peer 对比) →
 | `GET /daemon/thresholds` | 读取当前检测阈值 | — |
 | `POST /daemon/thresholds` | 修改检测阈值（只影响后续检测，不改历史结果） | `{"cal","cpu","comm_threshold","comm_min_count","comm_count_floor"}` |
 | `POST /daemon/trigger` | 立即补跑一轮（body 必须带 `iterations`；`queue_if_busy=true` 且已有周期在跑 → 202 排队；否则 409 + `busy_eta_ms`） | `{"iterations":3,"round_token":"...","queue_if_busy":true,"report_timeout_sec":372}` |
-| `POST /daemon/match` | 被中心节点匹配（进入 managed 托管） | `{"center_addr","key","business","daemon","interval_sec"}` |
+| `POST /daemon/match` | 被中心节点匹配（进入 managed 托管） | `{"center_addr","key","business","daemon","interval_sec","kpi_interval_sec"}` |
+| `POST /daemon/kpi/aggregate` | 中心 KPI 检测拉取：按本地最新样本时间戳聚合最近 `window_sec` 窗口（`X-Match-Key` 鉴权；`window_sec` 缺省时回退匹配时的 `kpi_interval_sec`） | `{"window_sec":60,"metrics":["power",...]}`（`metrics` 可选） |
 | `POST /daemon/unmatch` | 解除托管（回到 running，需 `X-Match-Key`） | — |
 | `GET /daemon/match_status` | 查询匹配状态（`X-Match-Key` 匹配则确认归属） | — |
 
@@ -475,7 +476,7 @@ curl -s -X POST localhost:8080/daemon/stop
 | `DELETE /center/business/{name}/vllm` | 清除 vllm 端点 |
 | `GET /center/business/{name}/metrics` | 业务 TPOT/TTFT 延迟时序（按 engine） |
 | `POST /center/op_metric/{business}/{daemon}` | 守护进程上报 op_metric（`X-Match-Key` 鉴权） |
-| `POST /center/kpi/{business}/{daemon}` | 守护进程上报 NPU KPI 样本（`X-Match-Key` 鉴权；只发带 `vals` 的行） |
+| `POST /center/kpi/{business}/{daemon}` | 旧版兼容保留的守护进程原始 NPU KPI 上报接口（`X-Match-Key` 鉴权）；新版守护进程不再调用，中心改为检测时拉取聚合值 |
 | `POST /center/business/{name}/kpi_interval` | 修改该业务的单级 KPI 检测周期 `{"interval_sec":60}`（5–86400）；旧的 `report_interval_sec` 仅兼容保留并忽略 |
 | `POST /center/business/{name}/kpi_band` | 修改空间多基线正常区间、KMeans 模式及连续异常阈值 `{"low":0.7,"high":1.3,"k":0,"persist_count":5}`，`0 < low < 1 < high <= 10`；`k=0` 肘部法自动，`k=2` 强制两簇按大小判异常；`persist_count` 范围 1–1000 |
 | `POST /center/business/{name}/kpi_nsigma` | 兼容保留的旧接口（当前空间 major-band 检测不使用；控制台已移除该配置面板） |
@@ -483,7 +484,7 @@ curl -s -X POST localhost:8080/daemon/stop
 | `GET /center/business/{name}/kpi/devices` | 业务最新 KPI 中出现过的节点/device 列表（忽略 allowlist，供控制台选择） |
 | `GET /center/business/{name}/console/kpi` | 业务控制台 KPI 检测 tab：最近检测运行与异常 |
 
-中心 KPI 检测只做**空间维度**：每个指标、每轮对当前设备值做一次 1D KMeans（先 z-score，肘部法选 K=2..min(n,10)，kmeans++ seed 42），成员数最多的簇（并列则全部）作为 baseline；`v<=0` 不参与聚类；值落在任一 baseline 的 `[lower, upper]` 闭区间内为正常（默认 0.7~1.3，可按业务通过 `/kpi_band` 调整），否则记录异常（异常明细包含 `center` / `ratio` / 本次 KMeans 分簇情况，最近 baseline 按 `|value/center-1|` 比值距离选取）。`active` 门控：每次检测执行时判定一次，使用与 KPI 相同的回溯周期窗口 `[latest-period, latest]`；vLLM 侧要求最新抓取在 60s 内、每个近 5 分钟参与 metrics 的 DP engine 在窗口内至少有一个采样且窗口内所有采样的 running ≥ 1（不再检查 `aicore_util` 中位数）；没有新鲜 vLLM metrics、engine 在窗口内无采样或抓取过期时为 `unknown`（不判 active / not_active），任一采样 running < 1 时为 `not_active`。连续异常按 `(node, device, metric)` 独立计数：只有 `active` 且空间检测异常才 +1，正常、`not_active`、`unknown`、缺失或跳过都清零；连续达到配置的异常次数（`kpi_anomaly_persist_count`，默认 5，可在“KPI 检测参数”调整）时写入 `kpi_anomaly`（报告）并触发一次 profiler，之后仍连续异常每轮继续写入直到恢复。参考窗口保留 50000 点 / 48h，只用于参考数据充足性和未来时间维度，不参与空间 baseline。`global_shift`、`filterWorkingReference`、`kpiFreqTolerance` 已删除；KPI n-sigma 配置仅作为兼容字段保留在结构和旧 API 中，当前空间 major-band 检测不使用 z 分数；业务控制台已改为“KPI 检测参数”，提供正常区间下限/上限和 KMeans 模式（0=肘部法自动，2=强制两簇）。K=2 时不再套用 major-band：若所有值相同（只分出一簇）则无异常；若分成两簇，设较大簇成员数为 n1、较小为 n2，仅当 `n1/n2 >= 2` 时判较小簇全簇异常，否则无异常。不再提供 n-sigma 或参考接纳率输入。KPI 检测历史按单级检测周期每轮落库；`kpi_detect_run.anomalies/flagged` 仍表示单次检测的原始异常数量/设备数；每轮 `kpi_debug_detail` 保存该轮 `devices × 选中指标数` 条明细（包含原始状态和 `load_state`，时间统一为归一化周期边界）。控制台默认（不勾选 Debug）只展示达到连续异常阈值的报告异常轮次和报告异常行；勾选 Debug 后展示全部检测轮次以及全部设备/指标明细。KPI 曲线图按当前 metric 过滤勾选的指标动态生成标签页和曲线（不再固定 3 个指标）。中心支持按守护进程上传内容动态列出可用指标并过滤勾选（默认仍勾选已上传的 `power`、`aicore_util`、`aicore_freq`）；`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty` 按检测窗口首尾值计算增量并处理回绕，增量 > 0 直接判异常，不参与 KMeans/major-band 检测；其它新上传指标按连续指标走空间检测。连续异常阈值规则只作用于 `kpi_anomaly` 报告异常和 profiler 触发：达到配置阈值时写入报告并触发一次 profiler，之后持续异常每轮继续写入直到恢复。KPI 历史表已移除无效的 `reference` 列。
+中心 KPI 检测**同时由守护进程侧窗口聚合、中心侧空间检测**完成：中心在每轮检测时向已匹配守护进程并发拉取聚合结果（`POST /daemon/kpi/aggregate`，携带权威 `window_sec`；守护进程按本地最新样本时间戳聚合 `[latest-window_sec, latest]`，连续指标取 midmean，4 个累计计数器取窗口首尾增量并处理回绕，窗口内只有 1 个样本时省略该计数字段并由中心按 `missing` 处理且清零连续计数），中心只把每轮聚合值存入 `kpi_aggregated_samples`（`ts` 为中心周期边界；不保存 5s 原始点）。守护进程超时/失败/空数据/同一 daemon 相邻窗口 `window_end` 未前进时按缺失轮次处理并清零对应节点连续异常计数。中心侧空间检测只做**空间维度**：每个指标、每轮对当前设备值做一次 1D KMeans（先 z-score，肘部法选 K=2..min(n,10)，kmeans++ seed 42），成员数最多的簇（并列则全部）作为 baseline；`v<=0` 不参与聚类；值落在任一 baseline 的 `[lower, upper]` 闭区间内为正常（默认 0.7~1.3，可按业务通过 `/kpi_band` 调整），否则记录异常（异常明细包含 `center` / `ratio` / 本次 KMeans 分簇情况，最近 baseline 按 `|value/center-1|` 比值距离选取）。`active` 门控：每次检测执行时判定一次，使用中心检测周期边界回溯窗口 `[cycleEnd-period, cycleEnd]`；vLLM 侧要求最新抓取在 60s 内、每个近 5 分钟参与 metrics 的 DP engine 在窗口内至少有一个采样且窗口内所有采样的 running ≥ 1（不再检查 `aicore_util` 中位数）；没有新鲜 vLLM metrics、engine 在窗口内无采样或抓取过期时为 `unknown`（不判 active / not_active），任一采样 running < 1 时为 `not_active`。连续异常按 `(node, device, metric)` 独立计数：只有 `active` 且空间检测异常才 +1，正常、`not_active`、`unknown`、缺失或跳过都清零；连续达到配置的异常次数（`kpi_anomaly_persist_count`，默认 5，可在“KPI 检测参数”调整）时写入 `kpi_anomaly`（报告）并触发一次 profiler，之后仍连续异常每轮继续写入直到恢复。参考窗口保留 50000 点 / 48h，只用于参考数据充足性和未来时间维度，不参与空间 baseline。`global_shift`、`filterWorkingReference`、`kpiFreqTolerance` 已删除；KPI n-sigma 配置仅作为兼容字段保留在结构和旧 API 中，当前空间 major-band 检测不使用 z 分数；业务控制台已改为“KPI 检测参数”，提供正常区间下限/上限和 KMeans 模式（0=肘部法自动，2=强制两簇）。K=2 时不再套用 major-band：若所有值相同（只分出一簇）则无异常；若分成两簇，设较大簇成员数为 n1、较小为 n2，仅当 `n1/n2 >= 2` 时判较小簇全簇异常，否则无异常。不再提供 n-sigma 或参考接纳率输入。KPI 检测历史按单级检测周期每轮落库；`kpi_detect_run.anomalies/flagged` 仍表示单次检测的原始异常数量/设备数；每轮 `kpi_debug_detail` 保存该轮 `devices × 选中指标数` 条明细（包含原始状态和 `load_state`，时间统一为归一化周期边界）。控制台默认（不勾选 Debug）只展示达到连续异常阈值的报告异常轮次和报告异常行；勾选 Debug 后展示全部检测轮次以及全部设备/指标明细。KPI 曲线图按当前 metric 过滤勾选的指标动态生成标签页和曲线（不再固定 3 个指标）。中心支持按守护进程上报内容动态列出可用指标并过滤勾选（默认仍勾选已上报的 `power`、`aicore_util`、`aicore_freq`；匹配 `/daemon/match` 下发 `kpi_interval_sec`，修改周期后由每轮拉取请求的 `window_sec` 立即生效）；`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty` 由守护进程按窗口首尾值计算增量并处理回绕，增量 > 0 直接判异常，不参与 KMeans/major-band 检测；其它上报指标按连续指标走空间检测。连续异常阈值规则只作用于 `kpi_anomaly` 报告异常和 profiler 触发：达到配置阈值时写入报告并触发一次 profiler，之后持续异常每轮继续写入直到恢复。KPI 历史表已移除无效的 `reference` 列。
 | `GET /center/business/{name}/kpi/filter` | 查看节点 device allowlist 以及业务级 metric 勾选（返回 `filters`、`metrics`、`metric_options`；`metric_options` 来自已上传数据中的指标名） |
 | `POST /center/business/{name}/kpi/filter` | 设置节点 device 过滤 `{"node","devices":[...],"filter_all":bool}` 或指标过滤 `{"metrics":["power",...]}`；空 `metrics` 表示不检测任何指标，上传数据中不存在的指标名返回 400 |
 | `GET /center/business/{name}/history` | 业务检测历史 |
@@ -495,7 +496,7 @@ curl -s -X POST localhost:8080/daemon/stop
 | `GET /center/business/{name}/op_metric` | 业务最新合并 op_metric JSON（省略 `?ts=` 即最新） |
 | `GET /center/business/{name}/op_metric/latest` | 同 `/op_metric`，显式 latest 别名 |
 
-KPI 历史与节点/device allowlist 存在 `center_data/kpi.db`（SQLite）：原始样本落库，过滤在内部 SQL 查询时应用，所以修改 allowlist 不会破坏历史数据。KPI 数据查询只提供内部 SQL（store 的 Latest/History），不对外暴露 HTTP 查询 API；控制台只保留 devices/filter 配置接口。主控制台添加业务后会自动打开「KPI device 过滤」，已有业务可在详情里打开；有最新 KPI 数据时列出节点/device 复选框，默认全部勾选；全部不勾选=该节点全部 device 被过滤；全部勾选=不过滤；也支持手动输入节点/device。center 会把上报的 hostname 标注为 `hostname(daemon ip:port)`，所以两个守护进程即使 hostname 相同也会成为不同节点。
+KPI 历史、节点/device allowlist 与检测参数存在 `center_data/kpi.db`（SQLite）：新版流程由中心在 KPI 检测时向各已匹配守护进程并发请求 `POST /daemon/kpi/aggregate`，只在每个检测周期保存每个 daemon/device 的聚合值到 `kpi_aggregated_samples`（不再保存 5s 原始 `kpi_samples` 点；旧表和旧接口保留兼容）；聚合窗口由守护进程按自身最新样本时间戳 `[latest-window_sec, latest]` 计算，中心不与中心墙钟直接比较，而是检查同一 daemon 相邻轮次 `window_end` 是否前进，超时/失败/无数据/窗口未前进均按缺失轮次处理并清零该节点连续异常计数。匹配 `/daemon/match` 下发 `kpi_interval_sec`，且每次聚合请求仍携带权威 `window_sec`，修改检测周期后立即生效。过滤在内部 SQL 查询时应用，所以修改 allowlist 不会破坏历史数据。KPI 数据查询只提供内部 SQL（store 的 Latest/History），不对外暴露 HTTP 查询 API；控制台只保留 devices/filter 配置接口。主控制台添加业务后会自动打开「KPI device 过滤」，已有业务可在详情里打开；有最新 KPI 数据时列出节点/device 复选框，默认全部勾选；全部不勾选=该节点全部 device 被过滤；全部勾选=不过滤；也支持手动输入节点/device。center 会把上报的 hostname 标注为 `hostname(daemon ip:port)`，所以两个守护进程即使 hostname 相同也会成为不同节点。
 
 ### 5.6 Web 控制台 / 业务控制台
 
@@ -596,7 +597,7 @@ daemon_results/<start>/
 |------|------|------|------|------|
 | `--daemon` | bool | 否 | 假 | 进入常驻守护进程模式 |
 | `--profiler-dir` | string | 是* | — | dyno 采集落盘根目录（传给 dyno 的 `--log-file`） |
-| `--kpi-dir` | string | 否 | — | KPI 原始样本目录（CATMonitor JSONL）；只转发给中心，本地不做 KPI 检测 |
+| `--kpi-dir` | string | 否 | — | KPI 原始样本目录（CATMonitor JSONL）；守护进程本地保留原始样本并响应中心窗口聚合拉取，本地不做 KPI 检测 |
 | `--daemon-port` | int | 否 | 8080 | HTTP 端口 |
 | `--interval` | int | 否 | 600 | 检测周期（秒，≥60） |
 | `--collect-wait` | int | 否 | 60 | dyno 触发成功后的等待秒数 |

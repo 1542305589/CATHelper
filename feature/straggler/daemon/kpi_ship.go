@@ -199,6 +199,10 @@ type kpiShipper struct {
 	lastErrAt time.Time
 }
 
+// kpiShipLoop is the legacy daemon → center raw KPI shipping path. New daemon
+// runs start kpiCacheLoop instead and answer center pull requests through
+// POST /daemon/kpi/aggregate; this function is retained only for compatibility
+// with older tests/tools that exercise the raw shipper directly.
 func (d *Daemon) kpiShipLoop(ctx context.Context) {
 	if d.cfg.KpiDir == "" {
 		return

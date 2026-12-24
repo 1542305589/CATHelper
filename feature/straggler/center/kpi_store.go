@@ -22,11 +22,28 @@ type kpiSample struct {
 	Vals map[string]map[string]float64 `json:"vals,omitempty"`
 }
 
-// kpiReport is the daemon → center POST body for /center/kpi/{business}/{daemon}.
+// kpiReport is the legacy daemon → center POST body for /center/kpi/{business}/{daemon}.
 type kpiReport struct {
 	Node    string      `json:"node"`
 	SentAt  int64       `json:"sent_at,omitempty"`
 	Samples []kpiSample `json:"samples"`
+}
+
+// kpiAggregateSample is one daemon's window aggregate for one center KPI
+// detection cycle. Ts is the center's aligned detection cycle timestamp;
+// WindowStart/WindowEnd are daemon-local sample timestamps retained for
+// diagnostics only (nodes may have a fixed clock offset from the center).
+type kpiAggregateSample struct {
+	Business    string
+	Daemon      string
+	Node        string
+	Ts          int64
+	WindowSec   int64
+	WindowStart int64
+	WindowEnd   int64
+	SampleCount int
+	MetricNames []string
+	Vals        map[string]map[string]float64
 }
 
 // kpiRow is one stored device sample, returned by latest/history queries.
@@ -101,6 +118,23 @@ func newKPIStore(path string, logf func(format string, args ...any)) (*kpiStore,
 		`CREATE INDEX IF NOT EXISTS idx_kpi_samples_business_ts ON kpi_samples(business, ts)`,
 		`CREATE INDEX IF NOT EXISTS idx_kpi_samples_node_ts ON kpi_samples(business, node, ts)`,
 		`CREATE INDEX IF NOT EXISTS idx_kpi_samples_device_ts ON kpi_samples(business, node, device, ts)`,
+		`CREATE TABLE IF NOT EXISTS kpi_aggregated_samples (
+			business TEXT NOT NULL,
+			daemon TEXT NOT NULL,
+			node TEXT NOT NULL,
+			ts INTEGER NOT NULL,
+			device INTEGER NOT NULL,
+			metrics TEXT NOT NULL,
+			window_sec INTEGER NOT NULL DEFAULT 0,
+			window_start INTEGER NOT NULL DEFAULT 0,
+			window_end INTEGER NOT NULL DEFAULT 0,
+			sample_count INTEGER NOT NULL DEFAULT 0,
+			received_at INTEGER NOT NULL,
+			PRIMARY KEY (business, daemon, ts, device)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_kpi_agg_business_ts ON kpi_aggregated_samples(business, ts)`,
+		`CREATE INDEX IF NOT EXISTS idx_kpi_agg_node_ts ON kpi_aggregated_samples(business, node, ts)`,
+		`CREATE INDEX IF NOT EXISTS idx_kpi_agg_device_ts ON kpi_aggregated_samples(business, node, device, ts)`,
 		`CREATE TABLE IF NOT EXISTS kpi_meta (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
@@ -307,6 +341,160 @@ func (s *kpiStore) Insert(business, daemon, node string, samples []kpiSample) (i
 	return rows, nil
 }
 
+// InsertAggregated stores one daemon's already-aggregated KPI values for one
+// center detection cycle. This is the new center storage path: no raw 5s KPI
+// points are persisted. Duplicate cycle reports are idempotent.
+func (s *kpiStore) InsertAggregated(sample kpiAggregateSample) (int, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("kpi store disabled")
+	}
+	if sample.Business == "" || sample.Ts <= 0 || (len(sample.Vals) == 0 && len(sample.MetricNames) == 0) {
+		return 0, nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO kpi_aggregated_samples
+		(business, daemon, node, ts, device, metrics, window_sec, window_start, window_end, sample_count, received_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+	metricStmt, err := tx.Prepare(`INSERT OR IGNORE INTO kpi_metric_names (business, metric) VALUES (?, ?)`)
+	if err != nil {
+		return 0, err
+	}
+	defer metricStmt.Close()
+
+	now := time.Now().Unix()
+	rows := 0
+	metricSet := make(map[string]bool)
+	for _, metric := range sample.MetricNames {
+		if metric != "" {
+			metricSet[metric] = true
+		}
+	}
+	for deviceStr, metrics := range sample.Vals {
+		device, err := strconv.Atoi(deviceStr)
+		if err != nil || device < 0 || len(metrics) == 0 {
+			continue
+		}
+		raw, err := json.Marshal(metrics)
+		if err != nil {
+			continue
+		}
+		if _, err := stmt.Exec(sample.Business, sample.Daemon, sample.Node, sample.Ts, device,
+			string(raw), sample.WindowSec, sample.WindowStart, sample.WindowEnd, sample.SampleCount, now); err != nil {
+			return rows, err
+		}
+		for metric := range metrics {
+			if metric != "" {
+				metricSet[metric] = true
+			}
+		}
+		rows++
+	}
+	for metric := range metricSet {
+		if _, err := metricStmt.Exec(sample.Business, metric); err != nil {
+			return rows, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return rows, err
+	}
+	s.clearSeriesCache()
+	return rows, nil
+}
+
+// AggregatedCycle returns the aggregated device rows stored for one business at
+// one center detection cycle timestamp, grouped by annotated node label.
+func (s *kpiStore) AggregatedCycle(business string, ts int64) (map[string][]kpiStoredSample, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("kpi store disabled")
+	}
+	rows, err := s.db.Query(`SELECT node, device, ts, metrics FROM kpi_aggregated_samples
+		WHERE business = ? AND ts = ? ORDER BY node, device`, business, ts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string][]kpiStoredSample)
+	for rows.Next() {
+		var node string
+		var sample kpiStoredSample
+		var raw string
+		if err := rows.Scan(&node, &sample.Device, &sample.Ts, &raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(raw), &sample.Metrics); err != nil {
+			continue
+		}
+		out[node] = append(out[node], sample)
+	}
+	return out, rows.Err()
+}
+
+// LatestAggregateWindowEnd returns the newest daemon-local window_end already
+// stored for one daemon. The center uses it to reject a stale daemon window
+// without ever comparing daemon timestamps to center wall-clock time.
+func (s *kpiStore) LatestAggregateWindowEnd(business, daemon string) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, fmt.Errorf("kpi store disabled")
+	}
+	var end int64
+	err := s.db.QueryRow(`SELECT COALESCE(MAX(window_end), 0) FROM kpi_aggregated_samples
+		WHERE business = ? AND daemon = ?`, business, daemon).Scan(&end)
+	return end, err
+}
+
+// DaemonNodes returns the node labels a daemon has reported under, used to
+// reset consecutive-anomaly streaks when that daemon is missing from a cycle.
+func (s *kpiStore) DaemonNodes(business, daemon string) ([]string, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("kpi store disabled")
+	}
+	rows, err := s.db.Query(`SELECT node FROM kpi_aggregated_samples WHERE business = ? AND daemon = ?
+		UNION SELECT node FROM kpi_samples WHERE business = ? AND daemon = ? ORDER BY node`,
+		business, daemon, business, daemon)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var node string
+		if err := rows.Scan(&node); err != nil {
+			return nil, err
+		}
+		if node != "" {
+			out = append(out, node)
+		}
+	}
+	return out, rows.Err()
+}
+
+// useAggregatedTable reports whether a business has new-style aggregated rows;
+// query methods then read that table instead of the legacy raw kpi_samples table.
+func (s *kpiStore) useAggregatedTable(business string) bool {
+	var one int
+	if err := s.db.QueryRow(`SELECT 1 FROM kpi_aggregated_samples WHERE business = ? LIMIT 1`, business).Scan(&one); err != nil {
+		return false
+	}
+	return true
+}
+
+func (s *kpiStore) kpiTable(business string) string {
+	if s.useAggregatedTable(business) {
+		return "kpi_aggregated_samples"
+	}
+	return "kpi_samples"
+}
+
 // InsertVLLMMetrics stores one point per engine for a business. Duplicate
 // (business, engine, ts) rows are idempotent.
 func (s *kpiStore) InsertVLLMMetrics(business string, points map[string]metricPoint) error {
@@ -389,15 +577,16 @@ func (s *kpiStore) Latest(business, node string, device *int) ([]kpiRow, error) 
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("kpi store disabled")
 	}
-	query := `SELECT k.daemon, k.node, k.ts, k.device, k.metrics
-		FROM kpi_samples k
+	table := s.kpiTable(business)
+	query := fmt.Sprintf(`SELECT k.daemon, k.node, k.ts, k.device, k.metrics
+		FROM %[1]s k
 		JOIN (
 			SELECT daemon, node, device, MAX(ts) AS max_ts
-			FROM kpi_samples WHERE business = ?
+			FROM %[1]s WHERE business = ?
 			GROUP BY daemon, node, device
 		) m ON k.daemon = m.daemon AND k.node = m.node
 			AND k.device = m.device AND k.ts = m.max_ts
-		WHERE k.business = ?`
+		WHERE k.business = ?`, table)
 	args := []any{business, business}
 	filterSQL, filterArgs := kpiFilterSQL("k", node, device)
 	query += " AND " + filterSQL
@@ -425,9 +614,10 @@ func (s *kpiStore) History(business string, from, to int64, node string, device 
 	if limit > 100000 {
 		limit = 100000
 	}
-	query := `SELECT k.daemon, k.node, k.ts, k.device, k.metrics
-		FROM kpi_samples k
-		WHERE k.business = ? AND k.ts >= ? AND k.ts <= ?`
+	table := s.kpiTable(business)
+	query := fmt.Sprintf(`SELECT k.daemon, k.node, k.ts, k.device, k.metrics
+		FROM %s k
+		WHERE k.business = ? AND k.ts >= ? AND k.ts <= ?`, table)
 	args := []any{business, from, to}
 	filterSQL, filterArgs := kpiFilterSQL("k", node, device)
 	query += " AND " + filterSQL
@@ -504,16 +694,17 @@ func (s *kpiStore) Devices(business string) ([]kpiFilter, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("kpi store disabled")
 	}
-	query := `SELECT DISTINCT k.node, k.device
-		FROM kpi_samples k
+	table := s.kpiTable(business)
+	query := fmt.Sprintf(`SELECT DISTINCT k.node, k.device
+		FROM %[1]s k
 		JOIN (
 			SELECT daemon, node, device, MAX(ts) AS max_ts
-			FROM kpi_samples WHERE business = ?
+			FROM %[1]s WHERE business = ?
 			GROUP BY daemon, node, device
 		) m ON k.daemon = m.daemon AND k.node = m.node
 			AND k.device = m.device AND k.ts = m.max_ts
 		WHERE k.business = ?
-		ORDER BY k.node, k.device`
+		ORDER BY k.node, k.device`, table)
 	rows, err := s.db.Query(query, business, business)
 	if err != nil {
 		return nil, err
@@ -696,6 +887,9 @@ func (s *kpiStore) DeleteBusiness(business string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.Exec(`DELETE FROM kpi_samples WHERE business = ?`, business); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM kpi_aggregated_samples WHERE business = ?`, business); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kpi_card_filter WHERE business = ?`, business); err != nil {
@@ -1038,13 +1232,14 @@ func (s *kpiStore) SeriesMetrics(business string, from, to, step int64, metrics 
 		placeholders[i] = "?"
 		args = append(args, metric)
 	}
-	query := `SELECT k.node, k.device, (k.ts / ?) * ? AS bucket, j.key, AVG(j.value)
-		FROM kpi_samples k, json_each(k.metrics) j
+	table := s.kpiTable(business)
+	query := fmt.Sprintf(`SELECT k.node, k.device, (k.ts / ?) * ? AS bucket, j.key, AVG(j.value)
+		FROM %s k, json_each(k.metrics) j
 		WHERE k.business = ? AND k.ts >= ? AND k.ts <= ?
 			AND j.type IN ('integer', 'real')
-			AND j.key IN (` + strings.Join(placeholders, ",") + `)
+			AND j.key IN (`+strings.Join(placeholders, ",")+`)
 		GROUP BY k.node, k.device, bucket, j.key
-		ORDER BY k.node, k.device, bucket, j.key`
+		ORDER BY k.node, k.device, bucket, j.key`, table)
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -1121,7 +1316,8 @@ func (s *kpiStore) NodesDevices(business string) (map[string][]int, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("kpi store disabled")
 	}
-	rows, err := s.db.Query(`SELECT DISTINCT node, device FROM kpi_samples WHERE business = ? ORDER BY node, device`, business)
+	table := s.kpiTable(business)
+	rows, err := s.db.Query(fmt.Sprintf(`SELECT DISTINCT node, device FROM %s WHERE business = ? ORDER BY node, device`, table), business)
 	if err != nil {
 		return nil, err
 	}
@@ -1189,9 +1385,10 @@ func (s *kpiStore) ReferenceCount(business, node string, from, to, excludeWindow
 	if excludeWindowSec < 1 {
 		excludeWindowSec = 1
 	}
+	table := s.kpiTable(business)
 	var count int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM (
-		SELECT 1 FROM kpi_samples s
+		SELECT 1 FROM `+table+` s
 		WHERE s.business = ? AND s.node = ? AND s.ts >= ? AND s.ts < ?
 		AND NOT EXISTS (
 			SELECT 1 FROM kpi_anomaly a
@@ -1216,7 +1413,8 @@ func (s *kpiStore) ReferenceSamples(business, node string, device int, sinceTs, 
 	if excludeWindowSec < 1 {
 		excludeWindowSec = 1
 	}
-	query := `SELECT s.ts, s.metrics FROM kpi_samples s
+	table := s.kpiTable(business)
+	query := `SELECT s.ts, s.metrics FROM ` + table + ` s
 		WHERE s.business = ? AND s.node = ? AND s.device = ? AND s.ts < ?
 		AND NOT EXISTS (
 			SELECT 1 FROM kpi_anomaly a
@@ -1516,9 +1714,10 @@ func (s *kpiStore) PruneKPI(sampleRetention, anomalyRetention time.Duration) (in
 	}
 	var deleted int64
 	for table, cutoff := range map[string]int64{
-		"kpi_samples":      sampleCutoff,
-		"kpi_anomaly":      anomalyCutoff,
-		"kpi_debug_detail": anomalyCutoff,
+		"kpi_samples":            sampleCutoff,
+		"kpi_aggregated_samples": sampleCutoff,
+		"kpi_anomaly":            anomalyCutoff,
+		"kpi_debug_detail":       anomalyCutoff,
 	} {
 		res, err := tx.Exec(`DELETE FROM `+table+` WHERE ts < ?`, cutoff)
 		if err != nil {

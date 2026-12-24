@@ -202,11 +202,12 @@ func (c *Center) matchDaemonLocked(b *Business, d *Daemon) error {
 	// SAME key (not an empty or freshly-random one). Callers hold c.mu.
 	c.save()
 	body := map[string]any{
-		"center_addr":  c.selfURL(),
-		"key":          d.Key,
-		"business":     b.Name,
-		"daemon":       d.Addr(),
-		"interval_sec": int64(c.businessInterval(b).Seconds()),
+		"center_addr":      c.selfURL(),
+		"key":              d.Key,
+		"business":         b.Name,
+		"daemon":           d.Addr(),
+		"interval_sec":     int64(c.businessInterval(b).Seconds()),
+		"kpi_interval_sec": int64(kpiBusinessInterval(b, c.cfg.KPIDetectInterval).Seconds()),
 	}
 	resp, err := doJSON(http.MethodPost, d.BaseURL()+"/daemon/match", body, "")
 	if err != nil {

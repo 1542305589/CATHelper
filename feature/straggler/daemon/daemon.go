@@ -66,8 +66,14 @@ type Daemon struct {
 	// On losing the center the daemon aligns its own self-trigger cadence to it
 	// (so it neither bursts nor drifts while unmanaged).
 	centerInterval time.Duration
+	// centerKPIInterval is the KPI aggregation window reported at match time
+	// (also refreshed by each aggregate request's authoritative window_sec).
+	centerKPIInterval time.Duration
 	// reportEtas is the last 10 successful op_metric report latencies (ms).
 	reportEtas []int64
+
+	kpiSamplesMu sync.Mutex
+	kpiSamples   []kpiShipSample // recent local raw NPU samples for pull aggregation
 }
 
 // New creates a Daemon. detect is the shared profiler pipeline
@@ -127,15 +133,15 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.logf("HTTP server listening on :%d", d.cfg.Port)
 
 	d.ensureDynolog()
-	go d.kpiShipLoop(ctx)
+	go d.kpiCacheLoop(ctx)
 	if d.cfg.KpiDir == "" {
-		d.logf("KPI shipping disabled (no --kpi-dir); cycles run profiler-only")
+		d.logf("KPI pull aggregation disabled (no --kpi-dir); cycles run profiler-only")
 	} else {
 		// Pre-flight: surface the KPI data source at startup so a wrong
 		// --kpi-dir (or a CATMonitor straggler_output plugin that is off) is
-		// visible immediately instead of silently sending no samples.
+		// visible immediately instead of silently returning empty aggregates.
 		n := countKPIFiles(d.cfg.KpiDir)
-		d.logf("KPI shipping enabled: --kpi-dir=%s (%d straggler_kpi_*.jsonl file(s))", d.cfg.KpiDir, n)
+		d.logf("KPI pull aggregation enabled: --kpi-dir=%s (%d straggler_kpi_*.jsonl file(s))", d.cfg.KpiDir, n)
 		if n == 0 {
 			d.logf("WARNING: no straggler_kpi_*.jsonl found in %s — check that --kpi-dir points at CATMonitor's straggler_output.data_dir (default /var/lib/catmonitor/straggler) and that the straggler_output plugin is enabled", d.cfg.KpiDir)
 		}

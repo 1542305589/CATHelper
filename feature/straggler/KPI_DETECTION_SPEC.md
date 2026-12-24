@@ -1,51 +1,86 @@
 # Center KPI Detection Specification
 
-> **实现现状（2026-12-11）**：当前实际检测为空间维度 major-band（0.7–1.3）算法，时间维度已关闭；多基线时异常表示不在任何基线带内。UI 异常明细表展示 最近基线 / 比值 / 基线数 / 判定区间，median / MAD / z 为历史字段，不再由检测器产生，也不再展示。
+> **实现现状（2026-12-24）**：当前实际检测为空间维度 major-band（0.7–1.3）算法，时间维度已关闭；多基线时异常表示不在任何基线带内。UI 异常明细表展示最近基线 / 比值 / 基线数 / 判定区间，median / MAD / z 为历史字段，不再由检测器产生，也不再展示。KPI 窗口聚合已移到守护进程侧：中心在 KPI 检测时并发拉取各已匹配守护进程的聚合值，中心 SQLite 只保存每个检测周期的聚合结果，不再保存守护进程上传的 5s 原始 KPI 点。
 
 本文件只描述中心节点 KPI 检测能力，不描述整个 straggler 系统的其它功能。
 
 ## 1. 目标与范围
 
-中心节点周期性消费已入库的 NPU KPI 数据，对每个业务、每个节点、每张 device 做时间和空间两个维度的异常检测。
+中心节点周期性地向已匹配的守护进程拉取各自本地原始 KPI 的窗口聚合值，对每个业务、每个节点、每张 device 做空间维度的异常检测。
 
 - 检测周期：每个业务单独配置，默认 10s，最小 5s，与该业务的 profiler 检测周期完全独立。
-- 检测指标：按业务已上传 `kpi_samples` 中出现过的 metric 动态渲染过滤选项（`kpi_metric_names` 索引维护），所有上传指标都可勾选检测；默认勾选 `power`、`aicore_util`、`aicore_freq` 与已上传指标的交集。
-- 常见 11 个指标（`temp`、`power`、`aicore_freq`、`aicore_util`、`hbm_bandwidth_util`、`hbm_util`、`tx_bandwidth`、`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty`）均有内置元数据；其中 `rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty` 为累计计数器，聚合时计算窗口内增量（`last - first`，处理 64 位回绕）；**增量 > 0 直接判该设备该指标异常，增量 = 0 为正常，不参与 KMeans/major-band 检测**。其它新上传指标按连续指标走空间 KMeans/major-band。
+- 检测指标：按守护进程聚合结果中出现过的 metric 动态渲染过滤选项（`kpi_metric_names` 索引维护；同时兼容旧库 `kpi_samples` 中出现过的 metric），所有已上报指标都可勾选检测；默认勾选 `power`、`aicore_util`、`aicore_freq` 与已上报指标的交集。
+- 常见 11 个指标（`temp`、`power`、`aicore_freq`、`aicore_util`、`hbm_bandwidth_util`、`hbm_util`、`tx_bandwidth`、`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty`）均有内置元数据；其中 `rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty` 为累计计数器，由守护进程聚合时计算窗口内增量（`last - first`，处理 64 位回绕）；**增量 > 0 直接判该设备该指标异常，增量 = 0 为正常，不参与 KMeans/major-band 检测**。其它新上报指标按连续指标走空间 KMeans/major-band。
 - `nic_rx_all_pkg` 若上传也会出现在过滤选项并可检测（按连续指标）；CPU 指标不参与卡级检测。
 - 检测只使用通过中心节点 device 过滤规则的 device，以及通过 metric 过滤勾选的指标。
 - KPI 数据查询只保留内部 SQL，不对外提供 latest/history HTTP API。
 
 ## 2. 数据来源
 
-数据来自中心节点 SQLite 的 `kpi_samples` 表，每条记录形如：
+### 2.1 守护进程本地原始数据
+
+守护进程继续把 CATMonitor 的 `straggler_kpi_*.jsonl` 原始 KPI 数据保留在本地磁盘（`--kpi-dir`），不再向中心高频上报 5s 原始 KPI 点。守护进程提供聚合拉取接口：
 
 ```text
-business, daemon, node, ts, device, metrics(JSON)
+POST /daemon/kpi/aggregate
+X-Match-Key: <per-daemon match key>
+Body: {"window_sec": 60, "metrics": [...]}   // metrics 可选；不传则返回窗口内全部指标
 ```
 
-检测读取 `metrics` 中由 metric 过滤勾选的指标；过滤选项来自该业务已上传数据中出现过的 metric 集合，未勾选的指标不参与检测和 Debug 明细。累计计数器在检测窗口内按每张 device 的首尾值计算增量；缺失值不参与统计，也不进入参考窗口。
+守护进程以自己本地最新样本时间戳 `latest` 为窗口终点，聚合 `[latest - window_sec, latest]`，不使用中心下发的绝对 `window_end`（节点可能存在固定时间偏移）。响应包含：
+
+```json
+{
+  "node": "hostname",
+  "window_sec": 60,
+  "window_start": 1730000000,
+  "window_end": 1730000060,
+  "sample_count": 12,
+  "metric_names": ["power", "aicore_util", "rx_pfc_pkt"],
+  "vals": {"0": {"power": 100, "aicore_util": 50, "rx_pfc_pkt": 3}}
+}
+```
+
+守护进程聚合规则：
+
+- 连续指标：取窗口内样本的 midmean（去最高/最低各 25% 后的中间 50% 平均；少于 4 个样本时取平均）。
+- 4 个累计计数器（`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty`）：取窗口内 `last - first` 增量并处理 64 位回绕；窗口内只有 1 个样本时**省略该指标字段**（不返回 0）并写入 `metric_names`。
+- 中心把缺失字段按 `missing` 处理，不计为 0，并清零该 `(node, device, metric)` 的连续异常计数。
+
+### 2.2 中心聚合存储
+
+中心 SQLite 新表 `kpi_aggregated_samples` 每个检测周期、每个 daemon/device 保存一行已聚合值：
+
+```text
+business, daemon, node, ts, device, metrics(JSON),
+window_sec, window_start, window_end, sample_count, received_at
+```
+
+`ts` 是中心对齐后的检测周期时间戳；`window_start`/`window_end` 是守护进程本地样本时间戳，仅用于诊断，中心不与中心墙钟直接比较。中心只在检测周期对齐边界落库聚合值，不再保存守护进程上传的 5s 原始点。
+
+旧的 `kpi_samples` 原始表和 `POST /center/kpi/{business}/{daemon}` 上报接口仅作为历史数据/旧版守护进程兼容保留；新版守护进程不再调用。中心查询方法在有聚合数据时优先读取 `kpi_aggregated_samples`，无聚合数据的旧库仍可读取 `kpi_samples`。检测读取 `metrics` 中由 metric 过滤勾选的指标；未勾选的指标不参与检测和 Debug 明细，缺失值不参与统计，也不进入参考窗口。
 
 ## 3. 检测周期与聚合
 
 - 每个业务只有一个 KPI 检测周期 `kpi_interval_sec`（5–86400 秒）；添加业务表单和业务控制台默认 60s，只提供一个输入框。
 - 旧的 `kpi_report_interval_sec` / `report_interval_sec` 字段仅做兼容：接口仍接受但忽略，保存时镜像为 `kpi_interval_sec`，不再参与调度或校验。
-- 调度按单级周期执行检测，触发时间对齐到周期整秒边界；检测读取已入库的 KPI 样本，使用该节点最新样本时间戳 `latest` 往前一个周期的窗口 `[latest-period, latest]`，不等待检测开始后的未来数据；若没有比上次检测更新的样本则跳过该节点本轮并清零该节点连续异常计数。
-- 每个 `(business, node, device)` 在一个检测周期内，把最近一个周期长度的样本聚合为一个当前点。
-- 聚合方式：周期窗口内 midmean（trimmed mean，不是中位数）。
-- 若最近一个周期没有新数据，跳过该 device。
+- 调度按单级周期执行检测，触发时间对齐到周期整秒边界；中心向该业务的所有已匹配守护进程并发请求 `POST /daemon/kpi/aggregate`，请求体携带权威 `window_sec`。匹配 `/daemon/match` 时也会下发 `kpi_interval_sec`，且每次拉取请求仍带当前 `window_sec`，因此周期调整后立即生效。
+- 守护进程按自身最新样本时间戳聚合 `[latest-period, latest]`；中心把并发拉取到的结果写入当前检测周期 `ts=cycleEnd` 的 `kpi_aggregated_samples`，之后执行中心侧空间检测。
+- 若某守护进程超时、请求失败、返回空数据，或其本地 `window_end` 与上一次已保存的值相比没有前进（同一 daemon 自身比较，不与中心墙钟比较），本轮按该节点缺失处理并清零该节点连续异常计数，不重复写入旧窗口。
+- 每个 `(business, node, device)` 在一个检测周期内只使用守护进程返回的一个已聚合当前点（不再由中心对 5s 原始点二次聚合）。
 - 一个检测周期产生一个当前点，并直接写入 `kpi_detect_run` 与 `kpi_debug_detail`；`kpi_detect_run.anomalies/flagged` 与 Debug 明细保持单次检测异常口径，`kpi_anomaly`（报告异常）只在连续异常达到阈值后写入。
 - KPI 控制台默认（不勾选 Debug）只展示存在 `kpi_anomaly` 报告异常的检测轮次，详情只展示报告异常；勾选 Debug 后展示全部检测轮次以及该轮 `kpi_debug_detail` 的全部设备/指标明细。
-- `kpi_debug_detail` 每个周期保存 `devices × 3` 条明细行，每行包含该周期的原始状态（`anomaly/ok/missing/skipped`）和 `load_state`；时间戳统一使用归一化周期边界 `floor(now / period) × period`，同一周期所有设备/指标时间一致。Debug 模式返回全部行；非 Debug 详情返回该周期 `status=anomaly` 的单次异常行（旧轮次没有明细时回退到 `kpi_anomaly`）。
+- `kpi_debug_detail` 每个周期保存 `devices × 选中指标数` 条明细行，每行包含该周期的原始状态（`anomaly/ok/missing/skipped`）和 `load_state`；时间戳统一使用归一化周期边界 `floor(now / period) × period`，同一周期所有设备/指标时间一致。Debug 模式返回全部行；非 Debug 详情返回该周期 `status=anomaly` 的单次异常行（旧轮次没有明细时回退到 `kpi_anomaly`）。
 - 连续异常按 `(business, node, device, metric)` 独立计数：只有该周期 `load_state=active` 且空间检测异常才 +1；正常、`not_active`、`unknown`、缺失或跳过都清零。
-- 连续计数达到 5 时，把异常写入 `kpi_anomaly`（报告）并触发一次 profiler；之后若仍连续异常，每个后续周期继续写入异常，直到恢复/清零。
-- `active` 使用与 KPI 检测相同的回溯周期窗口 `[latest-period, latest]`：vLLM 侧要求最新抓取在 60s 内、每个近 5 分钟内参与 metrics 的 DP engine 在窗口内至少有一个采样且窗口内**所有**采样的 `running >= 1`（不再检查 `aicore_util` 中位数）。任一参与 engine 在窗口内无采样或抓取过期按 `unknown` 处理，任一采样 `running < 1` 按 `not_active` 处理。
-- 改变 KPI 周期会清空当前内存中的连续异常计数。
+- 连续计数达到业务配置的 `kpi_anomaly_persist_count`（默认 5，范围 1–1000）时，把异常写入 `kpi_anomaly`（报告）并触发一次 profiler；之后若仍连续异常，每个后续周期继续写入异常，直到恢复/清零。
+- `active` 使用与中心检测周期边界对应的回溯窗口 `[cycleEnd-period, cycleEnd]` 判定：vLLM 侧要求最新抓取在 60s 内、每个近 5 分钟内参与 metrics 的 DP engine 在窗口内至少有一个采样且窗口内**所有**采样的 `running >= 1`（不再检查 `aicore_util` 中位数）。任一参与 engine 在窗口内无采样或抓取过期按 `unknown` 处理，任一采样 `running < 1` 按 `not_active` 处理。
+- 改变 KPI 周期会清空当前内存中的连续异常计数；下一次拉取会携带新的权威 `window_sec`。
 
 ## 4. 参考窗口
 
 - 参考窗口不单独维护基线数据库。
 - 参考窗口 = 该 `(business, node, device)` 最近 10000 个历史 ts 点。
-- 参考窗口从 `kpi_samples` 查询，并排除已被标记为异常的 `(business, node, device, ts)`。
+- 参考窗口从 `kpi_aggregated_samples` 查询（旧库无聚合数据时兼容回退 `kpi_samples`），并排除已被标记为异常的 `(business, node, device, ts)`。
 - 参考窗口先按与当前点相同的检测周期长度做聚合（midmean），再计算 median/MAD。
 - 少于 100 个参考点：跳过时间维度异常判定；空间维度仍按同节点至少 3 张 device 执行。
 - 参考窗口不做主动异常剔除。median/MAD 自身容忍少于 50% 的异常点。
@@ -195,7 +230,7 @@ value, median, mad, z, created_at
 ## 13. 调度与结果
 
 - KPI 检测周期是业务字段 `kpi_interval_sec`，添加业务时设置，也可通过 `POST /center/business/{name}/kpi_interval` 修改为 `{"interval_sec":10}`（5–86400）。
-- 业务级指标过滤通过 `GET/POST /center/business/{name}/kpi/filter` 读取/保存：GET 返回 `metrics` 与 `metric_options`（按该业务已上传 `kpi_samples` 动态提取的指标名）；POST 传 `{"metrics":[...]}` 保存勾选指标（空数组表示不检测任何指标，上传数据中不存在的指标名返回 400）。保存后会清空内存中的连续异常计数。
+- 业务级指标过滤通过 `GET/POST /center/business/{name}/kpi/filter` 读取/保存：GET 返回 `metrics` 与 `metric_options`（按该业务守护进程上报的聚合结果/`metric_names` 动态提取的指标名，兼容旧 `kpi_samples` 历史）；POST 传 `{"metrics":[...]}` 保存勾选指标（空数组表示不检测任何指标，上报数据中不存在的指标名返回 400）。保存后会清空内存中的连续异常计数。
 - 连续异常阈值可通过 `POST /center/business/{name}/kpi_band` 的 `persist_count` 字段（或 `kpi_anomaly_persist_count` 别名）调整，范围 1–1000；业务状态返回 `kpi_anomaly_persist_count`。
 - `kpi_report_interval_sec` / `report_interval_sec` 仅为兼容保留，接口仍接受但忽略。
 - 业务添加/控制台里的 `interval_sec` 是 profiler 周期，不是 KPI 周期。

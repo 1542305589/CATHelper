@@ -13,9 +13,11 @@ import (
 
 const maxKPIReportBytes = 16 << 20
 
-// handleKPIIngest receives one daemon's NPU KPI samples and stores them in the
-// center's SQLite history. Auth mirrors handleOpMetric: the business must exist,
-// the daemon must belong to it, and X-Match-Key must match the daemon's key.
+// handleKPIIngest is the legacy raw-KPI ingest endpoint retained for
+// compatibility with old daemons/tests. New daemons do not call it; the center
+// pulls window aggregates from matched daemons during KPI detection instead.
+// Auth mirrors handleOpMetric: the business must exist, the daemon must belong
+// to it, and X-Match-Key must match the daemon's key.
 func (c *Center) handleKPIIngest(w http.ResponseWriter, r *http.Request) {
 	business := r.PathValue("business")
 	daemon := r.PathValue("daemon")

@@ -134,8 +134,9 @@ type kpiStats struct {
 	mad    float64
 }
 
-// kpiDetector owns the in-memory reference-invalid guard. Reference data itself is
-// always queried from kpi_samples; there is no separate baseline database.
+// kpiDetector owns the in-memory reference-invalid guard and consecutive
+// anomaly state. The production path detects daemon-pulled aggregate rows in
+// kpi_aggregated_samples; runForBusiness remains for the legacy raw-sample path.
 type kpiDetector struct {
 	store   *kpiStore
 	metrics *metricsStore
@@ -259,7 +260,7 @@ func (c *Center) kpiDetectLoop(ctx context.Context) {
 			for _, due := range c.dueKPIBusinesses(now) {
 				go func(due kpiDueBusiness) {
 					defer c.finishKPIDetection(due.name, due.interval)
-					res, err := c.kpiDet.runForBusiness(due.name, due.interval, due.bandLow, due.bandHigh, due.kmeansK, due.ns, due.refAdmitRatio, due.persistCount)
+					res, err := c.runKPIDetection(due)
 					if err != nil {
 						c.logf("KPI detection: business=%s: %v", due.name, err)
 						return
