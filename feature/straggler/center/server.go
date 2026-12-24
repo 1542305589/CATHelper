@@ -245,6 +245,24 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "business already exists", http.StatusConflict)
 		return
 	}
+	seenDaemons := make(map[string]bool, len(req.Daemons))
+	for _, d := range req.Daemons {
+		if d == nil {
+			continue
+		}
+		addr := fmt.Sprintf("%s:%d", strings.TrimSpace(d.IP), d.Port)
+		if seenDaemons[addr] {
+			c.mu.Unlock()
+			http.Error(w, "duplicate daemon in business: "+addr, http.StatusConflict)
+			return
+		}
+		seenDaemons[addr] = true
+		if owner := c.daemonConflictLocked(req.Name, d.IP, d.Port); owner != nil {
+			c.mu.Unlock()
+			http.Error(w, fmt.Sprintf("daemon %s already belongs to business %s", addr, owner.Name), http.StatusConflict)
+			return
+		}
+	}
 	b := &Business{
 		Name: req.Name, IntervalSec: req.IntervalSec,
 		KPIDetectIntervalSec:   req.KPIDetectIntervalSec,
@@ -326,6 +344,11 @@ func (c *Center) handleAddDaemon(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "daemon already in business", http.StatusConflict)
 		return
 	}
+	if owner := c.daemonConflictLocked(name, req.IP, req.Port); owner != nil {
+		c.mu.Unlock()
+		http.Error(w, fmt.Sprintf("daemon %s:%d already belongs to business %s", strings.TrimSpace(req.IP), req.Port, owner.Name), http.StatusConflict)
+		return
+	}
 	d := &Daemon{IP: req.IP, Port: req.Port}
 	b.Daemons = append(b.Daemons, d)
 	c.save()
@@ -383,6 +406,11 @@ func (c *Center) handleMatchDaemon(w http.ResponseWriter, r *http.Request) {
 	if idx < 0 {
 		c.mu.Unlock()
 		http.Error(w, "daemon not in business", http.StatusNotFound)
+		return
+	}
+	if owner := c.daemonConflictLocked(b.Name, req.IP, req.Port); owner != nil {
+		c.mu.Unlock()
+		http.Error(w, fmt.Sprintf("daemon %s:%d already belongs to business %s", strings.TrimSpace(req.IP), req.Port, owner.Name), http.StatusConflict)
 		return
 	}
 	err := c.matchDaemonLocked(b, b.Daemons[idx])
@@ -871,6 +899,14 @@ func (c *Center) handleBusinessMetrics(w http.ResponseWriter, r *http.Request) {
 func (c *Center) tryMatch(b *Business, d *Daemon) {
 	c.mu.Lock()
 	if !c.daemonPresentLocked(b, d) {
+		c.mu.Unlock()
+		return
+	}
+	if owner := c.daemonConflictLocked(b.Name, d.IP, d.Port); owner != nil {
+		d.Key = ""
+		d.matchState = "other"
+		d.healthy = false
+		c.logf("business %s daemon %s match rejected: already belongs to business %s", b.Name, d.Addr(), owner.Name)
 		c.mu.Unlock()
 		return
 	}

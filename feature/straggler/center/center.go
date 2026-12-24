@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -183,6 +184,26 @@ func (c *Center) daemonIndex(b *Business, ip string, port int) int {
 		}
 	}
 	return -1
+}
+
+// daemonConflictLocked returns another business that already owns the daemon
+// address ip:port. A daemon can be matched to at most one business at a time.
+func (c *Center) daemonConflictLocked(businessName, ip string, port int) *Business {
+	ip = strings.TrimSpace(ip)
+	for _, b := range c.biz {
+		if b == nil || b.Name == businessName {
+			continue
+		}
+		for _, d := range b.Daemons {
+			if d == nil {
+				continue
+			}
+			if strings.TrimSpace(d.IP) == ip && d.Port == port {
+				return b
+			}
+		}
+	}
+	return nil
 }
 
 // OK reports the center's own health (mirrors a daemon's /healthz shape).

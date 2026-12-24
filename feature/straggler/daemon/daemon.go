@@ -722,11 +722,14 @@ func (d *Daemon) Match(centerAddr, key, business, daemonID string, interval time
 		if d.centerAddr != centerAddr {
 			return fmt.Errorf("already managed by a center")
 		}
-		// Same center re-key: the center restarted or the business was
-		// recreated, so accept its new key without restarting heartbeat.
+		// A daemon can belong to only one business at a time. Re-keying the same
+		// business (center restart / user reconnect) is allowed, but a different
+		// business on the same center must not silently steal this daemon.
+		if d.business != business || d.daemonID != daemonID {
+			return fmt.Errorf("already matched to business %s daemon %s", d.business, d.daemonID)
+		}
+		// Same center/business re-key: accept its new key without restarting heartbeat.
 		d.matchKey = key
-		d.business = business
-		d.daemonID = daemonID
 		if interval > 0 {
 			d.centerInterval = interval
 		}

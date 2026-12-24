@@ -197,6 +197,9 @@ func randomKey() string {
 // matchDaemonLocked generates a key and matches a daemon to this center. The
 // daemon replies with its collect-wait (used for the report timeout).
 func (c *Center) matchDaemonLocked(b *Business, d *Daemon) error {
+	if owner := c.daemonConflictLocked(b.Name, d.IP, d.Port); owner != nil {
+		return fmt.Errorf("daemon %s already belongs to business %s", d.Addr(), owner.Name)
+	}
 	d.Key = randomKey()
 	// Persist the key immediately so a center restart re-authenticates with the
 	// SAME key (not an empty or freshly-random one). Callers hold c.mu.
