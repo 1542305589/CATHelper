@@ -11,7 +11,7 @@
 - 检测周期：每个业务单独配置，默认 10s，最小 5s，与该业务的 profiler 检测周期完全独立。
 - 检测指标：按守护进程聚合结果中出现过的 metric 动态渲染过滤选项（`kpi_metric_names` 索引维护；同时兼容旧库 `kpi_samples` 中出现过的 metric），所有已上报指标都可勾选检测；默认勾选 `power`、`aicore_util`、`aicore_freq` 与已上报指标的交集。
 - 常见 11 个指标（`temp`、`power`、`aicore_freq`、`aicore_util`、`hbm_bandwidth_util`、`hbm_util`、`tx_bandwidth`、`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty`）均有内置元数据；其中 `rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty` 为累计计数器，由守护进程聚合时计算窗口内增量（`last - first`，处理 64 位回绕）；**增量 > 0 直接判该设备该指标异常，增量 = 0 为正常，不参与 KMeans/major-band 检测**。其它新上报指标按连续指标走空间 KMeans/major-band。
-- 守护进程同时从 JSONL 的 `python_gc`（pid → 原始 `<pid>.json` 快照）计算 Python GC 指标并以 pid 作为 `vals` key 上报：`python_gc_gen0_1m_rate`、`python_gc_gen0_1m_max_dur`、`python_gc_gen0_uncollected`、`python_gc_gen1_5m_rate`、`python_gc_gen1_5m_max_dur`、`python_gc_gen1_uncollected`、`python_gc_gen2_last_dur`、`python_gc_gen2_uncollected`、`rss`、`pss`、`private_dirty`。其中 3 个 `*_uncollected` 是累计计数器，按检测窗口计算 `uncollectable` 增量，增量 > 0 直接判异常，不走 KMeans/major-band；其余指标按连续指标处理。
+- 守护进程同时从 JSONL 的 `python_gc`（pid → 原始 `<pid>.json` 快照）计算 Python GC 指标并以 pid 作为 `vals` key 上报：`python_gc_gen0_1m_rate`、`python_gc_gen0_1m_max_dur`、`python_gc_gen0_uncollected`、`python_gc_gen1_5m_rate`、`python_gc_gen1_5m_max_dur`、`python_gc_gen1_uncollected`、`python_gc_gen2_last_dur`、`python_gc_gen2_uncollected`、`rss`、`pss`、`private_dirty`。其中 3 个 `*_uncollected` 是累计计数器，按检测窗口计算 `uncollectable` 增量，增量 > 0 直接判异常，不走 KMeans/major-band；其余指标按连续指标处理。Python GC 指标按**进程维度**检测，与 NPU 卡级指标分离作用域：默认只选择 `comm` 以 `VLLM::Worker` 开头的 vLLM 最底层进程；筛选后的连续 GC 指标继续使用与卡级相同的空间 major-band/KMeans 参数（`k=0` 肘部法或 `k=2` + 正常区间 band），`uncollected` 仍走计数器非 0 直接异常。
 - `nic_rx_all_pkg` 若上传也会出现在过滤选项并可检测（按连续指标）；CPU 指标不参与卡级检测。
 - 检测只使用通过中心节点 device 过滤规则的 device，以及通过 metric 过滤勾选的指标。
 - KPI 数据查询只保留内部 SQL，不对外提供 latest/history HTTP API。
@@ -240,7 +240,8 @@ value, median, mad, z, created_at
 
 - KPI 检测周期是业务字段 `kpi_interval_sec`，添加业务时设置，也可通过 `POST /center/business/{name}/kpi_interval` 修改为 `{"interval_sec":10}`（5–86400）。
 - 业务级指标过滤通过 `GET/POST /center/business/{name}/kpi/filter` 读取/保存：GET 返回 `metrics` 与 `metric_options`（按该业务守护进程上报的聚合结果/`metric_names` 动态提取的指标名，兼容旧 `kpi_samples` 历史）；POST 传 `{"metrics":[...]}` 保存勾选指标（空数组表示不检测任何指标，上报数据中不存在的指标名返回 400）。保存后会清空内存中的连续异常计数。
-- 由于 KPI 已改为中心被动拉取，新业务首次检测前中心 SQLite 还没有聚合行；此时打开 `GET /center/business/{name}/kpi/devices` 或 `GET /center/business/{name}/kpi/filter` 且本地无数据时，中心会主动向已匹配守护进程请求一次当前窗口聚合元数据，并缓存设备清单（`kpi_device_inventory`）与指标名（`kpi_metric_names`），不写入伪造检测轮次；因此首次打开过滤弹窗即可看到可选 device/指标并保存。
+- 由于 KPI 已改为中心被动拉取，新业务首次检测前中心 SQLite 还没有聚合行；此时打开 `GET /center/business/{name}/kpi/devices` 或 `GET /center/business/{name}/kpi/filter` 且本地无数据时，中心会主动向已匹配守护进程请求一次当前窗口聚合元数据，并缓存设备清单（`kpi_device_inventory`）、进程清单（`kpi_process_inventory`：pid/comm）与指标名（`kpi_metric_names`），不写入伪造检测轮次；因此首次打开过滤弹窗即可看到可选 NPU device、vLLM 底层进程与指标并保存。
+- 过滤弹窗额外提供按节点选择的 Python GC 进程列表（只渲染 `comm` 以 `VLLM::Worker` 开头的 vLLM 最底层进程，逐项展示 PID 与进程名、竖向排列）。`GET /center/business/{name}/kpi/devices` 返回 `nodes`（NPU device，不含 Python GC PID）与 `processes`（`node/pid/comm`）；`GET /center/business/{name}/kpi/filter` 返回 `filters`、`process_filters`、`metrics`、`metric_options`；`POST /center/business/{name}/kpi/filter` 保存进程过滤时传 `{"node","pids":[...],"process_filter_all":bool}`（`pids:[]` + `process_filter_all=false` 清除过滤；`process_filter_all=true` 过滤该节点全部进程）。默认未保存进程过滤时选中全部 vLLM 底层进程，已知非 vLLM 进程默认不参与检测。
 - 连续异常阈值可通过 `POST /center/business/{name}/kpi_band` 的 `persist_count` 字段（或 `kpi_anomaly_persist_count` 别名）调整，范围 1–1000；业务状态返回 `kpi_anomaly_persist_count`。
 - `kpi_report_interval_sec` / `report_interval_sec` 仅为兼容保留，接口仍接受但忽略。
 - 业务添加/控制台里的 `interval_sec` 是 profiler 周期，不是 KPI 周期。

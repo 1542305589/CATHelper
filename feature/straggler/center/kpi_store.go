@@ -141,6 +141,24 @@ func newKPIStore(path string, logf func(format string, args ...any)) (*kpiStore,
 			device INTEGER NOT NULL,
 			PRIMARY KEY (business, node, device)
 		)`,
+		`CREATE TABLE IF NOT EXISTS kpi_process_inventory (
+			business TEXT NOT NULL,
+			node TEXT NOT NULL,
+			pid INTEGER NOT NULL,
+			comm TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (business, node, pid)
+		)`,
+		`CREATE TABLE IF NOT EXISTS kpi_process_filter (
+			business TEXT NOT NULL,
+			node TEXT NOT NULL,
+			pid INTEGER NOT NULL,
+			PRIMARY KEY (business, node, pid)
+		)`,
+		`CREATE TABLE IF NOT EXISTS kpi_process_filter_all (
+			business TEXT NOT NULL,
+			node TEXT NOT NULL,
+			PRIMARY KEY (business, node)
+		)`,
 		`CREATE TABLE IF NOT EXISTS kpi_meta (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL
@@ -486,6 +504,166 @@ func (s *kpiStore) ReplaceNodeDevices(business, node string, devices []int) erro
 	return tx.Commit()
 }
 
+// ReplaceNodeProcesses replaces the cached Python GC process identity inventory
+// for one node from a live daemon metadata/aggregate pull.
+func (s *kpiStore) ReplaceNodeProcesses(business, node string, processes []kpiProcessInfo) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("kpi store disabled")
+	}
+	if business == "" || node == "" {
+		return nil
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM kpi_process_inventory WHERE business = ? AND node = ?`, business, node); err != nil {
+		return err
+	}
+	stmt, err := tx.Prepare(`INSERT OR REPLACE INTO kpi_process_inventory (business, node, pid, comm) VALUES (?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	okPIDs := make(map[int]bool)
+	for _, process := range processes {
+		if process.PID < 0 || okPIDs[process.PID] {
+			continue
+		}
+		okPIDs[process.PID] = true
+		if _, err := stmt.Exec(business, node, process.PID, process.Comm); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Processes returns the cached Python GC process identities for a business.
+func (s *kpiStore) Processes(business string) ([]kpiProcessInfo, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("kpi store disabled")
+	}
+	rows, err := s.db.Query(`SELECT node, pid, comm FROM kpi_process_inventory
+		WHERE business = ? ORDER BY node, pid`, business)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]kpiProcessInfo, 0)
+	for rows.Next() {
+		var process kpiProcessInfo
+		if err := rows.Scan(&process.Node, &process.PID, &process.Comm); err != nil {
+			return nil, err
+		}
+		out = append(out, process)
+	}
+	return out, rows.Err()
+}
+
+// SetProcessFilter replaces one node's Python GC process allowlist.
+func (s *kpiStore) SetProcessFilter(business, node string, pids []int, filterAll bool) error {
+	if s == nil || s.db == nil {
+		return fmt.Errorf("kpi store disabled")
+	}
+	if node == "" {
+		return fmt.Errorf("node is required")
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM kpi_process_filter WHERE business = ? AND node = ?`, business, node); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM kpi_process_filter_all WHERE business = ? AND node = ?`, business, node); err != nil {
+		return err
+	}
+	if filterAll {
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO kpi_process_filter_all (business, node) VALUES (?, ?)`, business, node); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	stmt, err := tx.Prepare(`INSERT OR IGNORE INTO kpi_process_filter (business, node, pid) VALUES (?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	seen := make(map[int]bool, len(pids))
+	for _, pid := range pids {
+		if pid < 0 || seen[pid] {
+			continue
+		}
+		seen[pid] = true
+		if _, err := stmt.Exec(business, node, pid); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ProcessFilters returns the stored Python GC process allowlists for a business.
+func (s *kpiStore) ProcessFilters(business string) ([]kpiProcessFilter, error) {
+	if s == nil || s.db == nil {
+		return nil, fmt.Errorf("kpi store disabled")
+	}
+	rows, err := s.db.Query(`SELECT node, pid FROM kpi_process_filter WHERE business = ? ORDER BY node, pid`, business)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byNode := make(map[string][]int)
+	var order []string
+	for rows.Next() {
+		var node string
+		var pid int
+		if err := rows.Scan(&node, &pid); err != nil {
+			return nil, err
+		}
+		if _, ok := byNode[node]; !ok {
+			order = append(order, node)
+		}
+		byNode[node] = append(byNode[node], pid)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	allRows, err := s.db.Query(`SELECT node FROM kpi_process_filter_all WHERE business = ? ORDER BY node`, business)
+	if err != nil {
+		return nil, err
+	}
+	defer allRows.Close()
+	allNodes := make(map[string]bool)
+	for allRows.Next() {
+		var node string
+		if err := allRows.Scan(&node); err != nil {
+			return nil, err
+		}
+		if _, ok := byNode[node]; !ok {
+			order = append(order, node)
+		}
+		allNodes[node] = true
+	}
+	if err := allRows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]kpiProcessFilter, 0, len(order))
+	for _, node := range order {
+		pids := byNode[node]
+		if pids == nil {
+			pids = []int{}
+		}
+		out = append(out, kpiProcessFilter{Node: node, PIDs: pids, FilterAll: allNodes[node]})
+	}
+	return out, nil
+}
+
 // AggregatedCycle returns the aggregated device rows stored for one business at
 // one center detection cycle timestamp, grouped by annotated node label.
 func (s *kpiStore) AggregatedCycle(business string, ts int64) (map[string][]kpiStoredSample, error) {
@@ -763,50 +941,112 @@ func (s *kpiStore) SetFilter(business, node string, devices []int, filterAll boo
 }
 
 // Devices returns the node/device pairs present in the latest KPI data for a
-// business, ignoring any allowlist. It is used by the console to render the
-// selectable card list.
+// business, ignoring any allowlist. Python GC process rows (keyed by PID) are
+// excluded: processes are selected separately via process filters.
 func (s *kpiStore) Devices(business string) ([]kpiFilter, error) {
 	if s == nil || s.db == nil {
 		return nil, fmt.Errorf("kpi store disabled")
 	}
-	table := s.kpiTable(business)
-	query := fmt.Sprintf(`SELECT node, device FROM (
-			SELECT DISTINCT k.node AS node, k.device AS device
-			FROM %[1]s k
-			JOIN (
-				SELECT daemon, node, device, MAX(ts) AS max_ts
-				FROM %[1]s WHERE business = ?
-				GROUP BY daemon, node, device
-			) m ON k.daemon = m.daemon AND k.node = m.node
-				AND k.device = m.device AND k.ts = m.max_ts
-			WHERE k.business = ?
-			UNION
-			SELECT node, device FROM kpi_device_inventory WHERE business = ?
-		) ORDER BY node, device`, table)
-	rows, err := s.db.Query(query, business, business, business)
+	processSet := make(map[string]map[int]bool)
+	procRows, err := s.db.Query(`SELECT node, pid FROM kpi_process_inventory WHERE business = ?`, business)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	byNode := make(map[string][]int)
-	var order []string
-	for rows.Next() {
+	for procRows.Next() {
 		var node string
-		var device int
-		if err := rows.Scan(&node, &device); err != nil {
+		var pid int
+		if err := procRows.Scan(&node, &pid); err != nil {
+			procRows.Close()
 			return nil, err
 		}
-		if _, ok := byNode[node]; !ok {
-			order = append(order, node)
+		if processSet[node] == nil {
+			processSet[node] = make(map[int]bool)
 		}
-		byNode[node] = append(byNode[node], device)
+		processSet[node][pid] = true
 	}
-	if err := rows.Err(); err != nil {
+	if err := procRows.Err(); err != nil {
+		procRows.Close()
 		return nil, err
 	}
-	out := make([]kpiFilter, 0, len(order))
-	for _, node := range order {
-		out = append(out, kpiFilter{Node: node, Devices: byNode[node]})
+	procRows.Close()
+
+	byNode := make(map[string]map[int]bool)
+	addDevice := func(node string, device int) {
+		if node == "" || device < 0 || processSet[node][device] {
+			return
+		}
+		if byNode[node] == nil {
+			byNode[node] = make(map[int]bool)
+		}
+		byNode[node][device] = true
+	}
+
+	table := s.kpiTable(business)
+	query := fmt.Sprintf(`SELECT k.node, k.device, k.metrics
+		FROM %[1]s k
+		JOIN (
+			SELECT daemon, node, device, MAX(ts) AS max_ts
+			FROM %[1]s WHERE business = ?
+			GROUP BY daemon, node, device
+		) m ON k.daemon = m.daemon AND k.node = m.node
+			AND k.device = m.device AND k.ts = m.max_ts
+		WHERE k.business = ?
+		ORDER BY k.node, k.device`, table)
+	rows, err := s.db.Query(query, business, business)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var node, raw string
+		var device int
+		if err := rows.Scan(&node, &device, &raw); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		var metrics map[string]float64
+		if json.Unmarshal([]byte(raw), &metrics) == nil && isPythonGCProcessMetrics(metrics) {
+			continue
+		}
+		addDevice(node, device)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+
+	invRows, err := s.db.Query(`SELECT node, device FROM kpi_device_inventory WHERE business = ? ORDER BY node, device`, business)
+	if err != nil {
+		return nil, err
+	}
+	for invRows.Next() {
+		var node string
+		var device int
+		if err := invRows.Scan(&node, &device); err != nil {
+			invRows.Close()
+			return nil, err
+		}
+		addDevice(node, device)
+	}
+	if err := invRows.Err(); err != nil {
+		invRows.Close()
+		return nil, err
+	}
+	invRows.Close()
+
+	nodes := make([]string, 0, len(byNode))
+	for node := range byNode {
+		nodes = append(nodes, node)
+	}
+	sort.Strings(nodes)
+	out := make([]kpiFilter, 0, len(nodes))
+	for _, node := range nodes {
+		devices := make([]int, 0, len(byNode[node]))
+		for device := range byNode[node] {
+			devices = append(devices, device)
+		}
+		sort.Ints(devices)
+		out = append(out, kpiFilter{Node: node, Devices: devices})
 	}
 	return out, nil
 }
@@ -971,6 +1211,15 @@ func (s *kpiStore) DeleteBusiness(business string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kpi_device_inventory WHERE business = ?`, business); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM kpi_process_inventory WHERE business = ?`, business); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM kpi_process_filter WHERE business = ?`, business); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM kpi_process_filter_all WHERE business = ?`, business); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM kpi_card_filter WHERE business = ?`, business); err != nil {

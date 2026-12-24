@@ -244,12 +244,17 @@ func TestKPIDevicesAndFilterRefreshFromDaemonsWhenStoreEmpty(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
-				Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 3,
+				Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 4,
 				MetricNames: []string{"power", "aicore_util", "temp", "python_gc_gen0_1m_rate"},
+				Processes: []kpiProcessInfo{
+					{PID: 11804, Comm: "VLLM::Worker_DP0_TP1_EP1"},
+					{PID: 9999, Comm: "python"},
+				},
 				Vals: map[string]map[string]float64{
 					"0":     {"power": 100, "aicore_util": 50, "temp": 40},
 					"1":     {"power": 110, "aicore_util": 50, "temp": 41},
 					"11804": {"python_gc_gen0_1m_rate": 0.5, "rss": 100},
+					"9999":  {"python_gc_gen0_1m_rate": 0.1, "rss": 50},
 				},
 			})
 		}))
@@ -272,19 +277,42 @@ func TestKPIDevicesAndFilterRefreshFromDaemonsWhenStoreEmpty(t *testing.T) {
 		t.Fatalf("devices status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 	var devResp struct {
-		Nodes []kpiFilter `json:"nodes"`
+		Nodes     []kpiFilter      `json:"nodes"`
+		Processes []kpiProcessInfo `json:"processes"`
 	}
 	if err := json.Unmarshal(rr.Body.Bytes(), &devResp); err != nil {
 		t.Fatal(err)
 	}
-	if len(devResp.Nodes) != 1 || len(devResp.Nodes[0].Devices) != 3 {
-		t.Fatalf("nodes = %+v, want refreshed node with devices 0,1,11804", devResp.Nodes)
+	if len(devResp.Nodes) != 1 || len(devResp.Nodes[0].Devices) != 2 {
+		t.Fatalf("nodes = %+v, want refreshed node with only NPU devices 0,1", devResp.Nodes)
 	}
-	if devResp.Nodes[0].Devices[0] != 0 || devResp.Nodes[0].Devices[1] != 1 || devResp.Nodes[0].Devices[2] != 11804 {
-		t.Fatalf("devices = %v, want sorted [0 1 11804]", devResp.Nodes[0].Devices)
+	if devResp.Nodes[0].Devices[0] != 0 || devResp.Nodes[0].Devices[1] != 1 {
+		t.Fatalf("devices = %v, want sorted [0 1] without process PIDs", devResp.Nodes[0].Devices)
+	}
+	if len(devResp.Processes) != 1 || devResp.Processes[0].PID != 11804 || devResp.Processes[0].Comm != "VLLM::Worker_DP0_TP1_EP1" {
+		t.Fatalf("processes = %+v, want only vLLM bottom worker pid 11804 with comm", devResp.Processes)
 	}
 	if (*body)["window_sec"] != float64(10) {
 		t.Fatalf("metadata pull body = %v, want window_sec 10", *body)
+	}
+	nodeLabel := devResp.Nodes[0].Node
+	rr = serveCenter(c, http.MethodPost, "/center/business/biz/kpi/filter", `{"node":"`+nodeLabel+`","pids":[11804]}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("save process filter status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	rr = serveCenter(c, http.MethodGet, "/center/business/biz/kpi/filter", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("get filter after saving process filter status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var processFilterResp struct {
+		ProcessFilters []kpiProcessFilter `json:"process_filters"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &processFilterResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(processFilterResp.ProcessFilters) != 1 || processFilterResp.ProcessFilters[0].Node != nodeLabel ||
+		len(processFilterResp.ProcessFilters[0].PIDs) != 1 || processFilterResp.ProcessFilters[0].PIDs[0] != 11804 {
+		t.Fatalf("process_filters = %+v, want saved pid 11804 under node %q", processFilterResp.ProcessFilters, nodeLabel)
 	}
 	// Devices pulled metadata should also populate the persistent metric index
 	// so saving a metric filter works before the first detection cycle.
@@ -413,6 +441,118 @@ func TestKPIDetectorPythonGCUncollectedIsDirectCounterAnomaly(t *testing.T) {
 	row := rows[0]
 	if row.Device != 11804 || row.Metric != "python_gc_gen0_uncollected" || row.Status != "anomaly" || row.Value != 2 {
 		t.Fatalf("row = %+v, want direct counter anomaly on process key 11804", row)
+	}
+}
+
+func TestKPIDetectorProcessSelectionAndVLLMScope(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	if err := c.kpi.SetMetricFilter("biz", []string{"power", "rss", "python_gc_gen0_uncollected"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.ReplaceNodeProcesses("biz", "node-a", []kpiProcessInfo{
+		{PID: 1001, Comm: "VLLM::Worker_DP0_TP1_EP1"},
+		{PID: 1002, Comm: "VLLM::Worker_DP1_TP1_EP1"},
+		{PID: 1003, Comm: "python"},
+		{PID: 1004, Comm: "VLLM::Worker_DP2_TP1_EP1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := int64(1_700_000_040)
+	runCycle := func(ts int64) []kpiDebugRow {
+		t.Helper()
+		c.kpiDet.now = func() time.Time { return time.Unix(ts, 0) }
+		setKPITestLoadState(c, "biz", ts, "active")
+		if _, err := c.kpi.InsertAggregated(kpiAggregateSample{
+			Business: "biz", Daemon: "d1", Node: "node-a", Ts: ts, WindowSec: 10,
+			WindowStart: ts - 10, WindowEnd: ts, SampleCount: 2,
+			Vals: map[string]map[string]float64{
+				"0":    {"power": 100},
+				"1":    {"power": 100},
+				"2":    {"power": 1000},
+				"1001": {"rss": 100, "python_gc_gen0_uncollected": 2},
+				"1002": {"rss": 100, "python_gc_gen0_uncollected": 0},
+				"1004": {"rss": 1000, "python_gc_gen0_uncollected": 0},
+				"1003": {"rss": 999, "python_gc_gen0_uncollected": 5},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.kpiDet.runForBusinessAggregated("biz", 10*time.Second, ts,
+			DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := c.kpi.DebugDetails("biz", ts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	rowMap := func(rows []kpiDebugRow) map[string]kpiDebugRow {
+		out := make(map[string]kpiDebugRow, len(rows))
+		for _, row := range rows {
+			out[row.Metric+"|"+strconv.Itoa(row.Device)] = row
+		}
+		return out
+	}
+
+	rows := runCycle(base)
+	got := rowMap(rows)
+	if len(rows) != 9 {
+		t.Fatalf("debug rows = %d, want 9 (3 NPU power + 3 selected vllm rss/uncollected), rows=%+v", len(rows), rows)
+	}
+	if _, ok := got["power|1001"]; ok {
+		t.Fatalf("power should not be evaluated on process scope: %+v", rows)
+	}
+	if _, ok := got["rss|0"]; ok {
+		t.Fatalf("rss should not be evaluated on NPU device scope: %+v", rows)
+	}
+	if _, ok := got["rss|1003"]; ok {
+		t.Fatalf("non-vLLM process 1003 should be excluded by default: %+v", rows)
+	}
+	if got["python_gc_gen0_uncollected|1001"].Status != "anomaly" || got["python_gc_gen0_uncollected|1001"].Value != 2 {
+		t.Fatalf("pid 1001 uncollected row = %+v, want direct counter anomaly value 2", got["python_gc_gen0_uncollected|1001"])
+	}
+	if got["python_gc_gen0_uncollected|1002"].Status != "ok" {
+		t.Fatalf("pid 1002 uncollected row = %+v, want ok", got["python_gc_gen0_uncollected|1002"])
+	}
+	if got["rss|1004"].Status != "anomaly" {
+		t.Fatalf("pid 1004 rss row = %+v, want KMeans/band anomaly", got["rss|1004"])
+	}
+
+	// Device filter must apply only to NPU cards; selected process metrics remain.
+	if err := c.kpi.SetFilter("biz", "node-a", []int{0}, false); err != nil {
+		t.Fatal(err)
+	}
+	rows = runCycle(base + 10)
+	if len(rows) != 7 { // 1 NPU power + 3 rss + 3 uncollected
+		t.Fatalf("debug rows with device filter = %d, want 7, rows=%+v", len(rows), rows)
+	}
+	for _, row := range rows {
+		if row.Metric == "power" && row.Device != 0 {
+			t.Fatalf("device filter leaked NPU device %d: %+v", row.Device, row)
+		}
+		if (row.Metric == "rss" || row.Metric == "python_gc_gen0_uncollected") && row.Device < 1000 {
+			t.Fatalf("device filter wrongly excluded process row: %+v", row)
+		}
+	}
+
+	// Explicit process selection limits GC metric rows to chosen PIDs.
+	if err := c.kpi.SetFilter("biz", "node-a", nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.SetProcessFilter("biz", "node-a", []int{1002}, false); err != nil {
+		t.Fatal(err)
+	}
+	rows = runCycle(base + 20)
+	if len(rows) != 5 { // 3 NPU power + pid 1002 rss + uncollected
+		t.Fatalf("debug rows with process filter = %d, want 5, rows=%+v", len(rows), rows)
+	}
+	for _, row := range rows {
+		if (row.Metric == "rss" || row.Metric == "python_gc_gen0_uncollected") && row.Device != 1002 {
+			t.Fatalf("process filter leaked process %d: %+v", row.Device, row)
+		}
 	}
 }
 

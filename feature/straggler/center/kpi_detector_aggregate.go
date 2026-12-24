@@ -42,6 +42,25 @@ func (d *kpiDetector) runForBusinessAggregated(business string, interval time.Du
 	for _, f := range filters {
 		byNode[f.Node] = f
 	}
+	processFilters, err := d.store.ProcessFilters(business)
+	if err != nil {
+		return res, err
+	}
+	procFilterByNode := make(map[string]kpiProcessFilter, len(processFilters))
+	for _, f := range processFilters {
+		procFilterByNode[f.Node] = f
+	}
+	processCatalog, err := d.store.Processes(business)
+	if err != nil {
+		return res, err
+	}
+	processComms := make(map[string]map[int]string)
+	for _, process := range processCatalog {
+		if processComms[process.Node] == nil {
+			processComms[process.Node] = make(map[int]string)
+		}
+		processComms[process.Node][process.PID] = process.Comm
+	}
 	selectedSpecs, err := d.selectedMetricSpecs(business)
 	if err != nil {
 		return res, err
@@ -54,26 +73,37 @@ func (d *kpiDetector) runForBusinessAggregated(business string, interval time.Du
 		}
 		d.setLastRun(business, node, cycleEnd)
 		filter := byNode[node]
-		if filter.FilterAll {
-			d.resetNodeStreaks(nodeKey)
-			continue
-		}
-		devices := make([]int, 0, len(samples))
+		var npuDevices []int
 		for _, sample := range samples {
-			devices = append(devices, sample.Device)
+			if len(sample.Metrics) == 0 || isPythonGCProcessMetrics(sample.Metrics) {
+				continue
+			}
+			npuDevices = append(npuDevices, sample.Device)
 		}
-		allowed := filterDevices(devices, filter.Devices)
-		if len(allowed) == 0 {
-			d.resetNodeStreaks(nodeKey)
-			continue
+		var allowedNPU []int
+		if !filter.FilterAll {
+			allowedNPU = filterDevices(npuDevices, filter.Devices)
 		}
-		allowedSet := make(map[int]bool, len(allowed))
-		for _, device := range allowed {
-			allowedSet[device] = true
+		allowedNPUSet := make(map[int]bool, len(allowedNPU))
+		for _, device := range allowedNPU {
+			allowedNPUSet[device] = true
 		}
-		current := make(map[int]map[string]float64, len(allowed))
+		current := make(map[int]map[string]float64)
 		for _, sample := range samples {
-			if allowedSet[sample.Device] && len(sample.Metrics) > 0 {
+			if len(sample.Metrics) == 0 || isPythonGCProcessMetrics(sample.Metrics) {
+				continue
+			}
+			if allowedNPUSet[sample.Device] {
+				current[sample.Device] = sample.Metrics
+			}
+		}
+		procFilter, hasProcFilter := procFilterByNode[node]
+		comms := processComms[node]
+		for _, sample := range samples {
+			if len(sample.Metrics) == 0 || !isPythonGCProcessMetrics(sample.Metrics) {
+				continue
+			}
+			if processAllowedForNode(sample.Device, procFilter, hasProcFilter, comms) {
 				current[sample.Device] = sample.Metrics
 			}
 		}
@@ -140,8 +170,9 @@ func (d *kpiDetector) processAggregatedNodeCycle(business, node string, cycleEnd
 	}
 	var debugRows []kpiDebugRow
 	for _, spec := range selectedSpecs {
+		specCurrent := scopedKPIValues(current, spec.name)
 		if spec.counter {
-			for device, metrics := range current {
+			for device, metrics := range specCurrent {
 				row := kpiDebugRow{
 					Ts: cycleEnd, Node: node, Device: device, Metric: spec.name, Kind: "space",
 					BandLow: bandLow, BandHigh: bandHigh, LoadState: nodeLoadState,
@@ -163,7 +194,7 @@ func (d *kpiDetector) processAggregatedNodeCycle(business, node string, cycleEnd
 			continue
 		}
 		values := make(map[int]float64)
-		for device, metrics := range current {
+		for device, metrics := range specCurrent {
 			if value, ok := metrics[spec.name]; ok {
 				values[device] = value
 			}
@@ -173,7 +204,7 @@ func (d *kpiDetector) processAggregatedNodeCycle(business, node string, cycleEnd
 		for _, a := range bandAnomalies {
 			anomalyByDevice[a.Device] = true
 		}
-		for device, metrics := range current {
+		for device, metrics := range specCurrent {
 			row := kpiDebugRow{
 				Ts: cycleEnd, Node: node, Device: device, Metric: spec.name, Kind: "space",
 				BandLow: bandLow, BandHigh: bandHigh, LoadState: nodeLoadState,

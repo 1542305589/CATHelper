@@ -206,6 +206,9 @@ func TestKPIAggregatePythonGCMetrics(t *testing.T) {
 	if resp.SampleCount != 6 {
 		t.Fatalf("sample_count = %d, want 6 samples in 60s detection window", resp.SampleCount)
 	}
+	if len(resp.Processes) != 1 || resp.Processes[0].PID != 11804 || resp.Processes[0].Comm != "VLLM::Worker_DP0_TP1_EP1" {
+		t.Fatalf("processes metadata = %+v, want pid 11804 with comm", resp.Processes)
+	}
 	wantNames := map[string]bool{
 		"python_gc_gen0_1m_rate": true, "python_gc_gen0_1m_max_dur": true,
 		"python_gc_gen0_uncollected": true, "python_gc_gen1_5m_rate": true,

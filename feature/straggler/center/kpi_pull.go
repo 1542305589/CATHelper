@@ -26,6 +26,7 @@ type kpiAggregateResponse struct {
 	WindowEnd   int64                         `json:"window_end"`
 	SampleCount int                           `json:"sample_count"`
 	MetricNames []string                      `json:"metric_names,omitempty"`
+	Processes   []kpiProcessInfo              `json:"processes,omitempty"`
 	Vals        map[string]map[string]float64 `json:"vals"`
 }
 
@@ -129,6 +130,11 @@ func (c *Center) runKPIDetection(due kpiDueBusiness) (kpiCycleResult, error) {
 			c.resetMissingKPIDaemon(due.name, addr)
 			continue
 		}
+		if processes := processesFromAggregateResponse(node, result.resp); len(processes) > 0 {
+			if err := c.kpi.ReplaceNodeProcesses(due.name, node, processes); err != nil {
+				c.logf("KPI pull: store processes business=%s daemon=%s: %v", due.name, addr, err)
+			}
+		}
 		if rows == 0 || len(result.resp.Vals) == 0 {
 			c.resetMissingKPIDaemon(due.name, addr)
 			if c.kpiDet != nil {
@@ -215,6 +221,7 @@ func (c *Center) refreshKPIMetadata(business string) {
 	wg.Wait()
 
 	devicesByNode := make(map[string]map[int]bool)
+	processesByNode := make(map[string]map[int]kpiProcessInfo)
 	metricSet := make(map[string]bool)
 	for _, result := range results {
 		if result.err != nil {
@@ -226,14 +233,27 @@ func (c *Center) refreshKPIMetadata(business string) {
 			devices = make(map[int]bool)
 			devicesByNode[node] = devices
 		}
-		for deviceKey, metrics := range result.resp.Vals {
-			if device, err := strconv.Atoi(deviceKey); err == nil && device >= 0 {
-				devices[device] = true
+		procs := processesByNode[node]
+		if procs == nil {
+			procs = make(map[int]kpiProcessInfo)
+			processesByNode[node] = procs
+		}
+		for _, process := range processesFromAggregateResponse(node, result.resp) {
+			if existing, ok := procs[process.PID]; !ok || process.Comm != "" || existing.Comm == "" {
+				procs[process.PID] = process
 			}
+		}
+		for deviceKey, metrics := range result.resp.Vals {
 			for metric := range metrics {
 				if metric != "" {
 					metricSet[metric] = true
 				}
+			}
+			if isPythonGCProcessMetrics(metrics) {
+				continue
+			}
+			if device, err := strconv.Atoi(deviceKey); err == nil && device >= 0 {
+				devices[device] = true
 			}
 		}
 		for _, metric := range result.resp.MetricNames {
@@ -265,6 +285,51 @@ func (c *Center) refreshKPIMetadata(business string) {
 			c.logf("KPI metadata: store devices business=%s node=%s: %v", business, node, err)
 		}
 	}
+	for node, set := range processesByNode {
+		if len(set) == 0 {
+			continue
+		}
+		processes := make([]kpiProcessInfo, 0, len(set))
+		for _, process := range set {
+			processes = append(processes, process)
+		}
+		sort.Slice(processes, func(i, j int) bool { return processes[i].PID < processes[j].PID })
+		if err := c.kpi.ReplaceNodeProcesses(business, node, processes); err != nil {
+			c.logf("KPI metadata: store processes business=%s node=%s: %v", business, node, err)
+		}
+	}
+}
+
+func processesFromAggregateResponse(node string, resp kpiAggregateResponse) []kpiProcessInfo {
+	byPID := make(map[int]kpiProcessInfo)
+	for _, process := range resp.Processes {
+		if process.PID <= 0 {
+			continue
+		}
+		process.Node = node
+		byPID[process.PID] = process
+	}
+	for deviceKey, metrics := range resp.Vals {
+		if !isPythonGCProcessMetrics(metrics) {
+			continue
+		}
+		pid, err := strconv.Atoi(deviceKey)
+		if err != nil || pid < 0 {
+			continue
+		}
+		if existing, ok := byPID[pid]; !ok {
+			byPID[pid] = kpiProcessInfo{Node: node, PID: pid}
+		} else if existing.Comm == "" {
+			existing.Node = node
+			byPID[pid] = existing
+		}
+	}
+	out := make([]kpiProcessInfo, 0, len(byPID))
+	for _, process := range byPID {
+		out = append(out, process)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
+	return out
 }
 
 func pullDaemonKPIAggregate(baseURL, key string, windowSec int64) (kpiAggregateResponse, error) {

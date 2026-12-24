@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"time"
 )
 
@@ -50,6 +51,13 @@ var kpiPythonGCMetricNames = []string{
 
 // kpiPythonGCStat and kpiPythonGCSnapshot mirror the raw <pid>.json snapshots
 // embedded in straggler_kpi_*.jsonl under the top-level python_gc map.
+// kpiProcessInfo is the process identity metadata for python_gc snapshots,
+// used by the center's process-selection UI/filter.
+type kpiProcessInfo struct {
+	PID  int    `json:"pid"`
+	Comm string `json:"comm,omitempty"`
+}
+
 type kpiPythonGCStat struct {
 	Collections   float64 `json:"collections"`
 	Collected     float64 `json:"collected"`
@@ -87,6 +95,7 @@ type kpiAggregateResponse struct {
 	WindowEnd   int64                         `json:"window_end"`
 	SampleCount int                           `json:"sample_count"`
 	MetricNames []string                      `json:"metric_names,omitempty"`
+	Processes   []kpiProcessInfo              `json:"processes,omitempty"`
 	Vals        map[string]map[string]float64 `json:"vals"`
 }
 
@@ -570,7 +579,51 @@ func aggregateKPISamplesWithGen2(samples []kpiShipSample, windowSec int64, metri
 		resp.MetricNames = append(resp.MetricNames, metric)
 	}
 	sort.Strings(resp.MetricNames)
+	resp.Processes = aggregatePythonGCProcesses(ordered, latest)
 	return resp
+}
+
+func aggregatePythonGCProcesses(samples []kpiShipSample, latest int64) []kpiProcessInfo {
+	type entry struct {
+		pid  int
+		comm string
+		ts   int64
+	}
+	byKey := make(map[string]entry)
+	for _, sample := range samples {
+		if sample.Ts <= 0 || sample.Ts > latest || len(sample.PythonGC) == 0 {
+			continue
+		}
+		for pidKey, snapshot := range sample.PythonGC {
+			key := pythonGCPIDKey(pidKey, snapshot)
+			if key == "" {
+				continue
+			}
+			pid := snapshot.PID
+			if pid <= 0 {
+				if parsed, err := strconv.Atoi(key); err == nil && parsed > 0 {
+					pid = parsed
+				}
+			}
+			if pid <= 0 {
+				continue
+			}
+			cur, ok := byKey[key]
+			if !ok || sample.Ts >= cur.ts {
+				comm := snapshot.Comm
+				if comm == "" && ok {
+					comm = cur.comm
+				}
+				byKey[key] = entry{pid: pid, comm: comm, ts: sample.Ts}
+			}
+		}
+	}
+	out := make([]kpiProcessInfo, 0, len(byKey))
+	for _, entry := range byKey {
+		out = append(out, kpiProcessInfo{PID: entry.pid, Comm: entry.comm})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
+	return out
 }
 
 type kpiPythonGCPoint struct {

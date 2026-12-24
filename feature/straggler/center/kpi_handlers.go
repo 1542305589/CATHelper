@@ -85,15 +85,52 @@ func (c *Center) handleBusinessKPIDevices(w http.ResponseWriter, r *http.Request
 		http.Error(w, "query kpi devices: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if len(nodes) == 0 {
+	processes, err := c.kpi.Processes(name)
+	if err != nil {
+		http.Error(w, "query kpi processes: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	eligible := filterVLLMProcesses(processes)
+	if len(nodes) == 0 || (len(eligible) == 0 && c.businessHasHealthyDaemon(name)) {
 		c.refreshKPIMetadata(name)
 		nodes, err = c.kpi.Devices(name)
 		if err != nil {
 			http.Error(w, "query kpi devices: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		processes, err = c.kpi.Processes(name)
+		if err != nil {
+			http.Error(w, "query kpi processes: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		eligible = filterVLLMProcesses(processes)
 	}
-	writeJSON(w, map[string]any{"business": name, "nodes": nodes})
+	writeJSON(w, map[string]any{"business": name, "nodes": nodes, "processes": eligible})
+}
+
+func filterVLLMProcesses(processes []kpiProcessInfo) []kpiProcessInfo {
+	out := make([]kpiProcessInfo, 0, len(processes))
+	for _, process := range processes {
+		if isVLLMBottomProcess(process.Comm) {
+			out = append(out, process)
+		}
+	}
+	return out
+}
+
+func (c *Center) businessHasHealthyDaemon(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b := c.biz[name]
+	if b == nil {
+		return false
+	}
+	for _, d := range b.Daemons {
+		if d.matchState == "healthy" || d.healthy {
+			return true
+		}
+	}
+	return false
 }
 
 // handleBusinessKPIFilterGet returns the stored card allowlists and selected
@@ -111,6 +148,11 @@ func (c *Center) handleBusinessKPIFilterGet(w http.ResponseWriter, r *http.Reque
 	filters, err := c.kpi.Filters(name)
 	if err != nil {
 		http.Error(w, "query kpi filter: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	processFilters, err := c.kpi.ProcessFilters(name)
+	if err != nil {
+		http.Error(w, "query kpi process filter: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	options, err := c.kpi.MetricNames(name)
@@ -131,9 +173,16 @@ func (c *Center) handleBusinessKPIFilterGet(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "query kpi metric filter: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	processes, err := c.kpi.Processes(name)
+	if err != nil {
+		http.Error(w, "query kpi processes: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, map[string]any{
 		"business": name, "filters": filters,
-		"metrics": metrics, "metric_options": options,
+		"process_filters": processFilters,
+		"processes":       filterVLLMProcesses(processes),
+		"metrics":         metrics, "metric_options": options,
 	})
 }
 
@@ -150,17 +199,20 @@ func (c *Center) handleBusinessKPIFilterSet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var req struct {
-		Node      string    `json:"node"`
-		Devices   []int     `json:"devices"`
-		FilterAll bool      `json:"filter_all"`
-		Metrics   *[]string `json:"metrics"`
+		Node             string    `json:"node"`
+		Devices          []int     `json:"devices"`
+		FilterAll        bool      `json:"filter_all"`
+		PIDs             *[]int    `json:"pids"`
+		ProcessFilterAll bool      `json:"process_filter_all"`
+		Metrics          *[]string `json:"metrics"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
-		http.Error(w, `invalid body: {"node","devices":[0,1,...],"metrics":["power",...]}`, http.StatusBadRequest)
+		http.Error(w, `invalid body: {"node","devices":[0,1,...],"pids":[123],"metrics":["power",...]}`, http.StatusBadRequest)
 		return
 	}
 	req.Node = strings.TrimSpace(req.Node)
-	if req.Node == "" && req.Metrics == nil {
+	isProcessFilter := req.PIDs != nil || req.ProcessFilterAll
+	if req.Node == "" && req.Metrics == nil && !isProcessFilter {
 		http.Error(w, "node or metrics is required", http.StatusBadRequest)
 		return
 	}
@@ -182,7 +234,7 @@ func (c *Center) handleBusinessKPIFilterSet(w http.ResponseWriter, r *http.Reque
 			c.kpiDet.resetState(name)
 		}
 	}
-	if req.Node != "" {
+	if req.Node != "" && !isProcessFilter {
 		for _, device := range req.Devices {
 			if device < 0 {
 				http.Error(w, "devices must be non-negative", http.StatusBadRequest)
@@ -194,9 +246,34 @@ func (c *Center) handleBusinessKPIFilterSet(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
+	if isProcessFilter {
+		if req.Node == "" {
+			http.Error(w, "node is required for process filter", http.StatusBadRequest)
+			return
+		}
+		pids := []int{}
+		if req.PIDs != nil {
+			pids = append(pids, (*req.PIDs)...)
+		}
+		for _, pid := range pids {
+			if pid < 0 {
+				http.Error(w, "pids must be non-negative", http.StatusBadRequest)
+				return
+			}
+		}
+		if err := c.kpi.SetProcessFilter(name, req.Node, pids, req.ProcessFilterAll); err != nil {
+			http.Error(w, "store kpi process filter: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 	filters, err := c.kpi.Filters(name)
 	if err != nil {
 		http.Error(w, "query kpi filter: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	processFilters, err := c.kpi.ProcessFilters(name)
+	if err != nil {
+		http.Error(w, "query kpi process filter: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	metrics, err := c.kpi.MetricFilter(name)
@@ -209,9 +286,16 @@ func (c *Center) handleBusinessKPIFilterSet(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "query kpi metric options: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
+	processes, err := c.kpi.Processes(name)
+	if err != nil {
+		http.Error(w, "query kpi processes: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	writeJSON(w, map[string]any{
 		"business": name, "filters": filters,
-		"metrics": metrics, "metric_options": options,
+		"process_filters": processFilters,
+		"processes":       filterVLLMProcesses(processes),
+		"metrics":         metrics, "metric_options": options,
 	})
 }
 

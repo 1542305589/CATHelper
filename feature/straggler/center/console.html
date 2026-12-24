@@ -48,6 +48,9 @@
   .kpi-node:first-child { border-top:0; }
   .dev-grid { display:flex; flex-wrap:wrap; gap:8px 14px; margin:8px 0; }
   .dev-grid label { font-size:13px; display:flex; align-items:center; gap:4px; }
+  .proc-list { display:flex; flex-direction:column; gap:6px; margin:8px 0; }
+  .proc-list label { font-size:13px; display:flex; align-items:center; gap:6px; }
+  .kpi-proc-box { border-top:1px dashed var(--border); margin-top:10px; padding-top:10px; }
   .tag { display:inline-block; padding:1px 7px; border-radius:999px; background:#eef2ff; color:var(--primary); font-size:11px; }
 </style>
 </head>
@@ -272,6 +275,8 @@ async function unsetVllm(biz) {
 let kpiBiz = null;
 let kpiKnown = [];
 let kpiFilters = [];
+let kpiProcesses = [];
+let kpiProcessFilters = [];
 let kpiMetricOptions = [];
 let kpiMetrics = [];
 
@@ -291,7 +296,9 @@ function openKPIFilter(biz) {
   ]).then(([dev, filt]) => {
     if (kpiBiz !== biz) return;
     kpiKnown = dev.nodes || [];
+    kpiProcesses = dev.processes || [];
     kpiFilters = filt.filters || [];
+    kpiProcessFilters = filt.process_filters || [];
     kpiMetricOptions = filt.metric_options || [];
     kpiMetrics = Array.isArray(filt.metrics) ? filt.metrics : [];
     renderKPIFilterEditor();
@@ -308,6 +315,14 @@ function closeKPIFilter() {
 function renderKPIFilterEditor() {
   const known = new Map(kpiKnown.map(n => [n.node, (n.devices || []).slice()]));
   for (const f of kpiFilters) if (!known.has(f.node)) known.set(f.node, []);
+  const procsByNode = new Map();
+  for (const p of kpiProcesses) {
+    if (!procsByNode.has(p.node)) procsByNode.set(p.node, []);
+    procsByNode.get(p.node).push(p);
+  }
+  for (const list of procsByNode.values()) list.sort((a, b) => a.pid - b.pid);
+  for (const p of kpiProcesses) if (!known.has(p.node)) known.set(p.node, []);
+  for (const pf of kpiProcessFilters) if (!known.has(pf.node)) known.set(pf.node, []);
   const nodes = Array.from(known.keys()).sort();
   const selectedMetrics = new Set(kpiMetrics);
 
@@ -328,14 +343,27 @@ function renderKPIFilterEditor() {
     const current = kpiFilters.find(f => f.node === node);
     const selected = new Set(current && !current.filter_all ? current.devices : (current ? [] : all));
     const extra = current && !current.filter_all ? current.devices.filter(d => !all.includes(d)) : [];
+    const nodeProcs = procsByNode.get(node) || [];
+    const currentPF = kpiProcessFilters.find(f => f.node === node);
+    const selectedProcs = new Set(currentPF && !currentPF.filter_all ? currentPF.pids : (currentPF ? [] : nodeProcs.map(p => p.pid)));
+    const procRows = nodeProcs.map(p => `<label><input type="checkbox" class="kpi-proc" value="${p.pid}" ${selectedProcs.has(p.pid) ? 'checked' : ''}>PID ${p.pid} · ${escAttr(p.comm || '未知进程名')}</label>`).join('');
     html += `<div class="kpi-node" data-node="${escAttr(node)}">
-      <div><b>${escAttr(node)}</b> ${all.length ? `<span class="tag">最新数据 ${all.length} devices</span>` : `<span class="tag">无最新 KPI 数据</span>`}</div>
+      <div><b>${escAttr(node)}</b> ${all.length ? `<span class="tag">最新数据 ${all.length} devices</span>` : `<span class="tag">无最新 NPU KPI 数据</span>`}</div>
       ${all.length ? `<div class="dev-grid">${all.map(d => `<label><input type="checkbox" class="kpi-dev" value="${d}" ${selected.has(d) ? 'checked' : ''}>device ${d}</label>`).join('')}</div>` : ''}
       <div class="row">
         ${all.length ? `<button onclick="selectAllKPIDevices(this, true)">全选</button><button onclick="selectAllKPIDevices(this, false)">全不选</button>` : ''}
         <input class="kpi-manual" placeholder="额外 device，如 3,5" value="${escAttr(extra.join(','))}" style="width:180px">
         <button onclick="saveKPIFilter('${escJS(node)}', this)">保存该节点过滤</button>
         <button class="danger" onclick="clearKPIFilter('${escJS(node)}')">清除该节点过滤</button>
+      </div>
+      <div class="kpi-proc-box">
+        <div><b>Python GC 进程</b> <span class="tag">仅显示 vLLM 最底层进程</span></div>
+        ${procRows ? `<div class="proc-list">${procRows}</div>` : `<div class="muted" style="padding:4px 0;">暂无 vLLM 底层进程</div>`}
+        <div class="row">
+          ${procRows ? `<button onclick="selectAllKPIProcs(this, true)">全选</button><button onclick="selectAllKPIProcs(this, false)">全不选</button>` : ''}
+          ${procRows ? `<button onclick="saveKPIProcessFilter('${escJS(node)}', this)">保存该节点进程过滤</button>` : ''}
+          <button class="danger" onclick="clearKPIProcessFilter('${escJS(node)}')">清除该节点进程过滤</button>
+        </div>
       </div>
     </div>`;
   }
@@ -348,7 +376,7 @@ function renderKPIFilterEditor() {
     </div>
   </div>`;
   $('kpiBody').innerHTML = html;
-  $('kpiHint').textContent = nodes.length ? '' : '暂无最新 KPI 数据，只能手动输入';
+  $('kpiHint').textContent = (kpiKnown.length || kpiProcesses.length) ? '' : '暂无最新 KPI 数据，只能手动输入';
 }
 
 async function postKPIFilter(biz, node, devices, filterAll) {
@@ -380,6 +408,44 @@ async function saveKPIMetrics() {
 function selectAllKPIDevices(btn, checked) {
   const box = btn.closest('.kpi-node');
   box.querySelectorAll('.kpi-dev').forEach(x => { x.checked = checked; });
+}
+
+function selectAllKPIProcs(btn, checked) {
+  const box = btn.closest('.kpi-node');
+  box.querySelectorAll('.kpi-proc').forEach(x => { x.checked = checked; });
+}
+
+async function saveKPIProcessFilter(node, btn) {
+  if (!kpiBiz) return;
+  const box = btn.closest('.kpi-node');
+  const boxes = Array.from(box.querySelectorAll('.kpi-proc'));
+  const checked = boxes.filter(x => x.checked).map(x => parseInt(x.value, 10));
+  try {
+    if (boxes.length > 0 && checked.length === 0) {
+      await post('/center/business/' + encodeURIComponent(kpiBiz) + '/kpi/filter', { node, pids: [], process_filter_all: true });
+      toast('已过滤全部 Python GC 进程：' + node, true);
+    } else if (boxes.length > 0 && checked.length === boxes.length) {
+      await post('/center/business/' + encodeURIComponent(kpiBiz) + '/kpi/filter', { node, pids: [], process_filter_all: false });
+      toast('已保存 Python GC 进程过滤：' + node, true);
+    } else {
+      await post('/center/business/' + encodeURIComponent(kpiBiz) + '/kpi/filter', { node, pids: checked, process_filter_all: false });
+      toast('已保存 Python GC 进程过滤：' + node, true);
+    }
+    openKPIFilter(kpiBiz);
+  } catch(e) {
+    toast('保存失败：' + e.message, false);
+  }
+}
+
+async function clearKPIProcessFilter(node) {
+  if (!kpiBiz) return;
+  try {
+    await post('/center/business/' + encodeURIComponent(kpiBiz) + '/kpi/filter', { node, pids: [], process_filter_all: false });
+    toast('已清除 Python GC 进程过滤：' + node, true);
+    openKPIFilter(kpiBiz);
+  } catch(e) {
+    toast('保存失败：' + e.message, false);
+  }
 }
 
 async function saveKPIFilter(node, btn) {
