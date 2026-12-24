@@ -91,7 +91,7 @@ func (c *Center) handleBusinessKPIDevices(w http.ResponseWriter, r *http.Request
 		return
 	}
 	eligible := filterVLLMProcesses(processes)
-	if len(nodes) == 0 || (len(eligible) == 0 && c.businessHasHealthyDaemon(name)) {
+	if len(nodes) == 0 || c.businessHasHealthyDaemon(name) {
 		c.refreshKPIMetadata(name)
 		nodes, err = c.kpi.Devices(name)
 		if err != nil {
@@ -160,7 +160,7 @@ func (c *Center) handleBusinessKPIFilterGet(w http.ResponseWriter, r *http.Reque
 		http.Error(w, "query kpi metric options: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	if len(options) == 0 {
+	if len(options) == 0 || c.businessHasHealthyDaemon(name) {
 		c.refreshKPIMetadata(name)
 		options, err = c.kpi.MetricNames(name)
 		if err != nil {

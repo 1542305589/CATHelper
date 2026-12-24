@@ -355,6 +355,52 @@ func TestKPIDevicesAndFilterRefreshFromDaemonsWhenStoreEmpty(t *testing.T) {
 	}
 }
 
+func TestKPIFilterRefreshUpdatesOptionsWhenStoreAlreadyHasOldMetrics(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
+			Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 1,
+			MetricNames: []string{"power", "python_gc_gen0_1m_rate", "rss"},
+			Processes:   []kpiProcessInfo{{PID: 11804, Comm: "VLLM::Worker_DP0_TP1_EP1"}},
+			Vals: map[string]map[string]float64{
+				"0":     {"power": 100},
+				"11804": {"python_gc_gen0_1m_rate": 0.5, "rss": 100},
+			},
+		})
+	}))
+	defer srv.Close()
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	d := daemonFromTestServer(t, srv, "k1")
+	c.biz["biz"] = &Business{Name: "biz", KPIDetectIntervalSec: 10, Daemons: []*Daemon{d}}
+	// Simulate a business whose stored metric index predates Python GC data.
+	if err := c.kpi.InsertMetricNames("biz", []string{"power"}); err != nil {
+		t.Fatal(err)
+	}
+	rr := serveCenter(c, http.MethodGet, "/center/business/biz/kpi/filter", "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("filter status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		MetricOptions []string         `json:"metric_options"`
+		Processes     []kpiProcessInfo `json:"processes"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	haveGC := false
+	for _, name := range resp.MetricOptions {
+		if name == "python_gc_gen0_1m_rate" {
+			haveGC = true
+		}
+	}
+	if !haveGC {
+		t.Fatalf("metric_options = %v, want refreshed Python GC metric even when old metrics existed", resp.MetricOptions)
+	}
+	if len(resp.Processes) != 1 || resp.Processes[0].PID != 11804 {
+		t.Fatalf("processes = %+v, want vLLM process 11804", resp.Processes)
+	}
+}
+
 func TestCenterPullStaleDaemonWindowSkipsAndResetsStreak(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
