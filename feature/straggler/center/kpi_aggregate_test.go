@@ -280,6 +280,42 @@ func TestCenterPullStaleDaemonWindowSkipsAndResetsStreak(t *testing.T) {
 	}
 }
 
+func TestKPIDetectorPythonGCUncollectedIsDirectCounterAnomaly(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	if err := c.kpi.SetMetricFilter("biz", []string{"python_gc_gen0_uncollected"}); err != nil {
+		t.Fatal(err)
+	}
+	base := int64(1_700_000_040)
+	c.kpiDet.now = func() time.Time { return time.Unix(base, 0) }
+	setKPITestLoadState(c, "biz", base, "active")
+	if _, err := c.kpi.InsertAggregated(kpiAggregateSample{
+		Business: "biz", Daemon: "d1", Node: "node-a", Ts: base, WindowSec: 10,
+		WindowStart: base - 10, WindowEnd: base, SampleCount: 2,
+		Vals: map[string]map[string]float64{
+			"11804": {"python_gc_gen0_uncollected": 2},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.kpiDet.runForBusinessAggregated("biz", 10*time.Second, base,
+		DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.kpi.DebugDetails("biz", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("debug rows = %d, want 1 python_gc process row", len(rows))
+	}
+	row := rows[0]
+	if row.Device != 11804 || row.Metric != "python_gc_gen0_uncollected" || row.Status != "anomaly" || row.Value != 2 {
+		t.Fatalf("row = %+v, want direct counter anomaly on process key 11804", row)
+	}
+}
+
 func TestKPIDetectorAggregatedMissingCounterResetsStreak(t *testing.T) {
 	c := New(Config{DataDir: t.TempDir(), Port: 1})
 	defer func() { _ = c.kpi.Close() }()

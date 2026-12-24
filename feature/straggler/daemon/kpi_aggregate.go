@@ -16,7 +16,57 @@ import (
 const (
 	kpiAggregateMaxWindowSec = int64(86400)
 	kpiLocalCacheMaxAgeSec   = int64(7200)
+	kpiGCShortWindowSec      = int64(60)
+	kpiGCLongWindowSec       = int64(300)
 )
+
+const (
+	kpiMetricPythonGCGen0Rate      = "python_gc_gen0_1m_rate"
+	kpiMetricPythonGCGen0MaxDur    = "python_gc_gen0_1m_max_dur"
+	kpiMetricPythonGCGen0Uncollect = "python_gc_gen0_uncollected"
+	kpiMetricPythonGCGen1Rate      = "python_gc_gen1_5m_rate"
+	kpiMetricPythonGCGen1MaxDur    = "python_gc_gen1_5m_max_dur"
+	kpiMetricPythonGCGen1Uncollect = "python_gc_gen1_uncollected"
+	kpiMetricPythonGCGen2LastDur   = "python_gc_gen2_last_dur"
+	kpiMetricPythonGCGen2Uncollect = "python_gc_gen2_uncollected"
+	kpiMetricRSS                   = "rss"
+	kpiMetricPSS                   = "pss"
+	kpiMetricPrivateDirty          = "private_dirty"
+)
+
+var kpiPythonGCMetricNames = []string{
+	kpiMetricPythonGCGen0Rate,
+	kpiMetricPythonGCGen0MaxDur,
+	kpiMetricPythonGCGen0Uncollect,
+	kpiMetricPythonGCGen1Rate,
+	kpiMetricPythonGCGen1MaxDur,
+	kpiMetricPythonGCGen1Uncollect,
+	kpiMetricPythonGCGen2LastDur,
+	kpiMetricPythonGCGen2Uncollect,
+	kpiMetricRSS,
+	kpiMetricPSS,
+	kpiMetricPrivateDirty,
+}
+
+// kpiPythonGCStat and kpiPythonGCSnapshot mirror the raw <pid>.json snapshots
+// embedded in straggler_kpi_*.jsonl under the top-level python_gc map.
+type kpiPythonGCStat struct {
+	Collections   float64 `json:"collections"`
+	Collected     float64 `json:"collected"`
+	Uncollectable float64 `json:"uncollectable"`
+}
+
+type kpiPythonGCSnapshot struct {
+	PID               int               `json:"pid"`
+	Ts                float64           `json:"ts"`
+	Comm              string            `json:"comm,omitempty"`
+	MonitorUp         int               `json:"monitor_up,omitempty"`
+	RSSBytes          *float64          `json:"rss_bytes,omitempty"`
+	PSSBytes          *float64          `json:"pss_bytes,omitempty"`
+	PrivateDirtyBytes *float64          `json:"private_dirty_bytes,omitempty"`
+	GCStats           []kpiPythonGCStat `json:"gc_stats,omitempty"`
+	Durations         [][]float64       `json:"durations,omitempty"`
+}
 
 // kpiAggregateRequest asks a daemon to aggregate its locally retained raw KPI
 // JSONL over the most recent window_sec ending at its own latest sample. The
@@ -94,7 +144,8 @@ func (d *Daemon) handleDaemonKPIAggregate(w http.ResponseWriter, r *http.Request
 		http.Error(w, "load local KPI samples: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	resp := aggregateKPISamples(samples, windowSec, req.Metrics)
+	d.recordPythonGCGen2(samples)
+	resp := aggregateKPISamplesWithGen2(samples, windowSec, req.Metrics, d.pythonGCGen2Fallback())
 	resp.Node, _ = os.Hostname()
 	writeJSON(w, resp)
 }
@@ -134,6 +185,7 @@ func (d *Daemon) kpiCacheLoop(ctx context.Context) {
 		if len(samples) == 0 {
 			continue
 		}
+		d.recordPythonGCGen2(samples)
 		d.appendKPICache(samples)
 	}
 }
@@ -172,8 +224,14 @@ func (d *Daemon) appendKPICache(samples []kpiShipSample) {
 }
 
 func (d *Daemon) kpiSamplesForWindow(windowSec int64) ([]kpiShipSample, error) {
+	// GC rate/max-duration metrics use fixed 1m/5m windows independent of the
+	// center's detection interval, so always load enough history for them.
+	neededLookback := windowSec
+	if neededLookback < kpiGCLongWindowSec {
+		neededLookback = kpiGCLongWindowSec
+	}
 	// Prefer the recent in-memory cache when it fully covers the requested
-	// local window; otherwise read the raw JSONL files from disk.
+	// history; otherwise read the raw JSONL files from disk.
 	d.kpiSamplesMu.Lock()
 	cached := append([]kpiShipSample(nil), d.kpiSamples...)
 	d.kpiSamplesMu.Unlock()
@@ -187,24 +245,34 @@ func (d *Daemon) kpiSamplesForWindow(windowSec int64) ([]kpiShipSample, error) {
 				maxTs = sample.Ts
 			}
 		}
-		if minTs <= maxTs-windowSec {
+		if minTs <= maxTs-neededLookback {
 			return cached, nil
 		}
 	}
 	if d.cfg.KpiDir == "" {
 		return cached, nil
 	}
-	samples, err := readLocalKPISamples(d.cfg.KpiDir, windowSec)
-	if err != nil {
+	// Fallback file scans cover a generous history (up to the local cache age)
+	// so gen2's rare last-duration and the fixed 5m GC window remain available
+	// immediately after a daemon restart.
+	readLookback := neededLookback
+	if readLookback < kpiLocalCacheMaxAgeSec {
+		readLookback = kpiLocalCacheMaxAgeSec
+	}
+	samples, gen2Points, scanErr := readLocalKPISamplesWithGen2(d.cfg.KpiDir, readLookback)
+	if len(gen2Points) > 0 {
+		d.recordPythonGCGen2Points(gen2Points)
+	}
+	if scanErr != nil {
 		if len(cached) > 0 {
 			return cached, nil
 		}
 		// An empty/missing directory simply means the daemon has no KPI data
 		// yet; surface an empty aggregate rather than failing the pull.
-		if os.IsNotExist(err) {
+		if os.IsNotExist(scanErr) {
 			return nil, nil
 		}
-		return nil, err
+		return nil, scanErr
 	}
 	if len(samples) == 0 {
 		return cached, nil
@@ -273,22 +341,90 @@ func readAllKPISamples(path string) ([]kpiShipSample, error) {
 	}
 }
 
+type kpiGen2Point struct {
+	ts  int64
+	dur float64
+}
+
+func (d *Daemon) recordPythonGCGen2(samples []kpiShipSample) {
+	if len(samples) == 0 {
+		return
+	}
+	d.kpiGen2Mu.Lock()
+	defer d.kpiGen2Mu.Unlock()
+	if d.kpiGen2Last == nil {
+		d.kpiGen2Last = make(map[string]kpiGen2Point)
+	}
+	for _, sample := range samples {
+		if sample.Ts <= 0 || len(sample.PythonGC) == 0 {
+			continue
+		}
+		for pidKey, snapshot := range sample.PythonGC {
+			key := pythonGCPIDKey(pidKey, snapshot)
+			if key == "" || len(snapshot.Durations) <= 2 || len(snapshot.Durations[2]) == 0 {
+				continue
+			}
+			if cur, ok := d.kpiGen2Last[key]; !ok || sample.Ts >= cur.ts {
+				d.kpiGen2Last[key] = kpiGen2Point{
+					ts:  sample.Ts,
+					dur: snapshot.Durations[2][len(snapshot.Durations[2])-1],
+				}
+			}
+		}
+	}
+}
+
+func (d *Daemon) recordPythonGCGen2Points(points map[string]kpiGen2Point) {
+	if len(points) == 0 {
+		return
+	}
+	d.kpiGen2Mu.Lock()
+	defer d.kpiGen2Mu.Unlock()
+	if d.kpiGen2Last == nil {
+		d.kpiGen2Last = make(map[string]kpiGen2Point)
+	}
+	for key, point := range points {
+		if cur, ok := d.kpiGen2Last[key]; !ok || point.ts >= cur.ts {
+			d.kpiGen2Last[key] = point
+		}
+	}
+}
+
+func (d *Daemon) pythonGCGen2Fallback() map[string]float64 {
+	d.kpiGen2Mu.Lock()
+	defer d.kpiGen2Mu.Unlock()
+	if len(d.kpiGen2Last) == 0 {
+		return nil
+	}
+	out := make(map[string]float64, len(d.kpiGen2Last))
+	for key, point := range d.kpiGen2Last {
+		out[key] = point.dur
+	}
+	return out
+}
+
 // readLocalKPISamples reads newest files first until it has covered the local
 // window ending at the newest sample timestamp. It is the cold-start fallback.
 func readLocalKPISamples(dir string, windowSec int64) ([]kpiShipSample, error) {
+	samples, _, err := readLocalKPISamplesWithGen2(dir, windowSec)
+	return samples, err
+}
+
+func readLocalKPISamplesWithGen2(dir string, windowSec int64) ([]kpiShipSample, map[string]kpiGen2Point, error) {
 	files, err := listLocalKPIFiles(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(files) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var collected []kpiShipSample
+	gen2 := make(map[string]kpiGen2Point)
 	var latest int64
 	for _, file := range files {
 		samples, err := readAllKPISamples(file.path)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(samples) == 0 {
 			continue
@@ -301,6 +437,21 @@ func readLocalKPISamples(dir string, windowSec int64) ([]kpiShipSample, error) {
 			if sample.Ts > latest {
 				latest = sample.Ts
 			}
+			if sample.Ts <= 0 || len(sample.PythonGC) == 0 {
+				continue
+			}
+			for pidKey, snapshot := range sample.PythonGC {
+				key := pythonGCPIDKey(pidKey, snapshot)
+				if key == "" || len(snapshot.Durations) <= 2 || len(snapshot.Durations[2]) == 0 {
+					continue
+				}
+				if cur, ok := gen2[key]; !ok || sample.Ts >= cur.ts {
+					gen2[key] = kpiGen2Point{
+						ts:  sample.Ts,
+						dur: snapshot.Durations[2][len(snapshot.Durations[2])-1],
+					}
+				}
+			}
 		}
 		collected = append(collected, samples...)
 		if latest > 0 && minTs <= latest-windowSec {
@@ -308,7 +459,7 @@ func readLocalKPISamples(dir string, windowSec int64) ([]kpiShipSample, error) {
 		}
 	}
 	if latest <= 0 {
-		return collected, nil
+		return collected, gen2, nil
 	}
 	cutoff := latest - windowSec
 	out := make([]kpiShipSample, 0, len(collected))
@@ -317,10 +468,14 @@ func readLocalKPISamples(dir string, windowSec int64) ([]kpiShipSample, error) {
 			out = append(out, sample)
 		}
 	}
-	return out, nil
+	return out, gen2, nil
 }
 
 func aggregateKPISamples(samples []kpiShipSample, windowSec int64, metricFilter []string) kpiAggregateResponse {
+	return aggregateKPISamplesWithGen2(samples, windowSec, metricFilter, nil)
+}
+
+func aggregateKPISamplesWithGen2(samples []kpiShipSample, windowSec int64, metricFilter []string, gen2Fallback map[string]float64) kpiAggregateResponse {
 	resp := kpiAggregateResponse{WindowSec: windowSec, Vals: map[string]map[string]float64{}}
 	if len(samples) == 0 || windowSec <= 0 {
 		return resp
@@ -350,7 +505,7 @@ func aggregateKPISamples(samples []kpiShipSample, windowSec int64, metricFilter 
 	seenMetrics := make(map[string]bool)
 	inWindow := 0
 	for _, sample := range ordered {
-		if sample.Ts < start || sample.Ts > latest || len(sample.Vals) == 0 {
+		if sample.Ts < start || sample.Ts > latest || (len(sample.Vals) == 0 && len(sample.PythonGC) == 0) {
 			continue
 		}
 		inWindow++
@@ -373,11 +528,6 @@ func aggregateKPISamples(samples []kpiShipSample, windowSec int64, metricFilter 
 		}
 	}
 	resp.SampleCount = inWindow
-	resp.MetricNames = make([]string, 0, len(seenMetrics))
-	for metric := range seenMetrics {
-		resp.MetricNames = append(resp.MetricNames, metric)
-	}
-	sort.Strings(resp.MetricNames)
 	for device, metrics := range grouped {
 		values := make(map[string]float64, len(metrics))
 		for metric, list := range metrics {
@@ -399,7 +549,241 @@ func aggregateKPISamples(samples []kpiShipSample, windowSec int64, metricFilter 
 			resp.Vals[device] = values
 		}
 	}
+	gcVals, hasGC := aggregatePythonGCMetrics(ordered, latest, windowSec, metricSet, gen2Fallback)
+	if hasGC {
+		for _, name := range kpiPythonGCMetricNames {
+			seenMetrics[name] = true
+		}
+	}
+	for pid, metrics := range gcVals {
+		dst := resp.Vals[pid]
+		if dst == nil {
+			dst = make(map[string]float64, len(metrics))
+			resp.Vals[pid] = dst
+		}
+		for name, value := range metrics {
+			dst[name] = value
+		}
+	}
+	resp.MetricNames = make([]string, 0, len(seenMetrics))
+	for metric := range seenMetrics {
+		resp.MetricNames = append(resp.MetricNames, metric)
+	}
+	sort.Strings(resp.MetricNames)
 	return resp
+}
+
+type kpiPythonGCPoint struct {
+	ts       int64
+	snapshot kpiPythonGCSnapshot
+}
+
+// aggregatePythonGCMetrics turns per-PID python_gc snapshots into KPI metric
+// values. Each PID is returned as its own vals key (parallel to NPU device
+// keys) so the center's existing per-key history/filter/detection pipeline can
+// consume it unchanged. Unlike ordinary KPI metrics, these values are never
+// midmean-aggregated as a group: each metric follows its own rule below.
+func pythonGCPIDKey(pidKey string, snapshot kpiPythonGCSnapshot) string {
+	if pidKey != "" {
+		return pidKey
+	}
+	if snapshot.PID > 0 {
+		return fmt.Sprintf("%d", snapshot.PID)
+	}
+	return ""
+}
+
+func aggregatePythonGCMetrics(samples []kpiShipSample, latest, detectionWindowSec int64, metricSet map[string]bool, gen2Fallback map[string]float64) (map[string]map[string]float64, bool) {
+	byPID := make(map[string][]kpiPythonGCPoint)
+	for _, sample := range samples {
+		if sample.Ts <= 0 || sample.Ts > latest || len(sample.PythonGC) == 0 {
+			continue
+		}
+		for pidKey, snapshot := range sample.PythonGC {
+			key := pythonGCPIDKey(pidKey, snapshot)
+			if key == "" {
+				continue
+			}
+			byPID[key] = append(byPID[key], kpiPythonGCPoint{ts: sample.Ts, snapshot: snapshot})
+		}
+	}
+	out := make(map[string]map[string]float64, len(byPID))
+	for pid, points := range byPID {
+		sort.SliceStable(points, func(i, j int) bool { return points[i].ts < points[j].ts })
+		values := make(map[string]float64)
+		put := func(name string, value float64) {
+			if len(metricSet) > 0 && !metricSet[name] {
+				return
+			}
+			values[name] = value
+		}
+		if value, ok := pythonGCRate(points, 0, kpiGCShortWindowSec, latest); ok {
+			put(kpiMetricPythonGCGen0Rate, value)
+		}
+		if value, ok := pythonGCMaxDuration(points, 0, kpiGCShortWindowSec, latest); ok {
+			put(kpiMetricPythonGCGen0MaxDur, value)
+		}
+		if value, ok := pythonGCUncollectableDelta(points, 0, latest-detectionWindowSec, latest); ok {
+			put(kpiMetricPythonGCGen0Uncollect, value)
+		}
+		if value, ok := pythonGCRate(points, 1, kpiGCLongWindowSec, latest); ok {
+			put(kpiMetricPythonGCGen1Rate, value)
+		}
+		if value, ok := pythonGCMaxDuration(points, 1, kpiGCLongWindowSec, latest); ok {
+			put(kpiMetricPythonGCGen1MaxDur, value)
+		}
+		if value, ok := pythonGCUncollectableDelta(points, 1, latest-detectionWindowSec, latest); ok {
+			put(kpiMetricPythonGCGen1Uncollect, value)
+		}
+		if value, ok := pythonGCLastDuration(points, 2, latest); ok {
+			put(kpiMetricPythonGCGen2LastDur, value)
+		} else if value, ok := gen2Fallback[pid]; ok {
+			put(kpiMetricPythonGCGen2LastDur, value)
+		}
+		if value, ok := pythonGCUncollectableDelta(points, 2, latest-detectionWindowSec, latest); ok {
+			put(kpiMetricPythonGCGen2Uncollect, value)
+		}
+		if value, ok := pythonGCRSS(points, latest-detectionWindowSec, latest); ok {
+			put(kpiMetricRSS, value)
+		}
+		if value, ok := pythonGCLatestMemory(points, latest, func(s kpiPythonGCSnapshot) *float64 { return s.PSSBytes }); ok {
+			put(kpiMetricPSS, value)
+		}
+		if value, ok := pythonGCLatestMemory(points, latest, func(s kpiPythonGCSnapshot) *float64 { return s.PrivateDirtyBytes }); ok {
+			put(kpiMetricPrivateDirty, value)
+		}
+		if len(values) > 0 {
+			out[pid] = values
+		}
+	}
+	return out, len(byPID) > 0
+}
+
+func pythonGCWindowCovered(points []kpiPythonGCPoint, windowSec, latest int64) bool {
+	if len(points) == 0 || windowSec <= 0 {
+		return false
+	}
+	start := latest - windowSec
+	for _, point := range points {
+		if point.ts <= start {
+			return true
+		}
+	}
+	return false
+}
+
+func pythonGCRate(points []kpiPythonGCPoint, gen int, windowSec, latest int64) (float64, bool) {
+	if !pythonGCWindowCovered(points, windowSec, latest) {
+		return 0, false
+	}
+	start := latest - windowSec
+	baseIdx, endIdx := -1, -1
+	for i := range points {
+		if points[i].ts <= start {
+			baseIdx = i
+		}
+		if points[i].ts <= latest {
+			endIdx = i
+		}
+	}
+	if baseIdx < 0 || endIdx < 0 || points[endIdx].ts <= points[baseIdx].ts {
+		return 0, false
+	}
+	baseStats := points[baseIdx].snapshot.GCStats
+	endStats := points[endIdx].snapshot.GCStats
+	if len(baseStats) <= gen || len(endStats) <= gen {
+		return 0, false
+	}
+	delta := endStats[gen].Collections - baseStats[gen].Collections
+	elapsed := float64(points[endIdx].ts - points[baseIdx].ts)
+	if delta < 0 || elapsed <= 0 {
+		return 0, false
+	}
+	return delta / elapsed, true
+}
+
+func pythonGCMaxDuration(points []kpiPythonGCPoint, gen int, windowSec, latest int64) (float64, bool) {
+	if !pythonGCWindowCovered(points, windowSec, latest) {
+		return 0, false
+	}
+	start := latest - windowSec
+	found := false
+	maxDur := 0.0
+	for _, point := range points {
+		if point.ts < start || point.ts > latest {
+			continue
+		}
+		if len(point.snapshot.Durations) <= gen {
+			continue
+		}
+		for _, duration := range point.snapshot.Durations[gen] {
+			if !found || duration > maxDur {
+				maxDur = duration
+				found = true
+			}
+		}
+	}
+	return maxDur, found
+}
+
+func pythonGCUncollectableDelta(points []kpiPythonGCPoint, gen int, start, latest int64) (float64, bool) {
+	values := make([]float64, 0, len(points))
+	for _, point := range points {
+		if point.ts < start || point.ts > latest {
+			continue
+		}
+		if len(point.snapshot.GCStats) <= gen {
+			continue
+		}
+		values = append(values, point.snapshot.GCStats[gen].Uncollectable)
+	}
+	if len(values) < 2 {
+		return 0, false
+	}
+	return kpiCounterDelta(values), true
+}
+
+func pythonGCLastDuration(points []kpiPythonGCPoint, gen int, latest int64) (float64, bool) {
+	found := false
+	last := 0.0
+	for _, point := range points {
+		if point.ts > latest {
+			continue
+		}
+		if len(point.snapshot.Durations) <= gen || len(point.snapshot.Durations[gen]) == 0 {
+			continue
+		}
+		last = point.snapshot.Durations[gen][len(point.snapshot.Durations[gen])-1]
+		found = true
+	}
+	return last, found
+}
+
+func pythonGCRSS(points []kpiPythonGCPoint, start, latest int64) (float64, bool) {
+	values := make([]float64, 0, len(points))
+	for _, point := range points {
+		if point.ts < start || point.ts > latest || point.snapshot.RSSBytes == nil {
+			continue
+		}
+		values = append(values, *point.snapshot.RSSBytes)
+	}
+	if len(values) == 0 {
+		return 0, false
+	}
+	return kpiMidmean(values), true
+}
+
+func pythonGCLatestMemory(points []kpiPythonGCPoint, latest int64, get func(kpiPythonGCSnapshot) *float64) (float64, bool) {
+	for i := len(points) - 1; i >= 0; i-- {
+		point := points[i]
+		if point.ts > latest {
+			continue
+		}
+		if value := get(point.snapshot); value != nil {
+			return *value, true
+		}
+	}
+	return 0, false
 }
 
 func kpiCounterDelta(vals []float64) float64 {

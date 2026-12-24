@@ -53,6 +53,17 @@ var kpiMetricSpecs = []kpiMetricSpec{
 	{name: "roce_tx_err_pkt", timeN: 4, spaceN: 4, madFloor: 1, absolute: true, counter: true},
 	{name: "roce_out_of_order", timeN: 4, spaceN: 4, madFloor: 1, absolute: true, counter: true},
 	{name: "roce_new_pkt_rty", timeN: 4, spaceN: 4, madFloor: 1, absolute: true, counter: true},
+	{name: "python_gc_gen0_1m_rate", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
+	{name: "python_gc_gen0_1m_max_dur", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
+	{name: "python_gc_gen0_uncollected", timeN: 4, spaceN: 4, madFloor: 1, absolute: true, counter: true},
+	{name: "python_gc_gen1_5m_rate", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
+	{name: "python_gc_gen1_5m_max_dur", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
+	{name: "python_gc_gen1_uncollected", timeN: 4, spaceN: 4, madFloor: 1, absolute: true, counter: true},
+	{name: "python_gc_gen2_last_dur", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
+	{name: "python_gc_gen2_uncollected", timeN: 4, spaceN: 4, madFloor: 1, absolute: true, counter: true},
+	{name: "rss", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
+	{name: "pss", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
+	{name: "private_dirty", timeN: 4, spaceN: 4, madFloor: 1, absolute: true},
 }
 
 // defaultKPIMetricNames keeps the legacy three compute metrics enabled until
@@ -81,10 +92,13 @@ func allKPIMetricNames() []string {
 }
 
 var kpiCounterMetricNames = map[string]bool{
-	"rx_pfc_pkt":        true,
-	"roce_tx_err_pkt":   true,
-	"roce_out_of_order": true,
-	"roce_new_pkt_rty":  true,
+	"rx_pfc_pkt":                 true,
+	"roce_tx_err_pkt":            true,
+	"roce_out_of_order":          true,
+	"roce_new_pkt_rty":           true,
+	"python_gc_gen0_uncollected": true,
+	"python_gc_gen1_uncollected": true,
+	"python_gc_gen2_uncollected": true,
 }
 
 func isKPICounterMetric(name string) bool { return kpiCounterMetricNames[name] }

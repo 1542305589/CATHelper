@@ -74,6 +74,8 @@ type Daemon struct {
 
 	kpiSamplesMu sync.Mutex
 	kpiSamples   []kpiShipSample // recent local raw NPU samples for pull aggregation
+	kpiGen2Mu    sync.Mutex
+	kpiGen2Last  map[string]kpiGen2Point // last observed gen2 GC duration per pid
 }
 
 // New creates a Daemon. detect is the shared profiler pipeline

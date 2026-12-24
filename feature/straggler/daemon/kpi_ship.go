@@ -27,8 +27,9 @@ const (
 // kpiShipSample is one NPU sample sent to the center. CPU-only JSONL lines are
 // filtered out before this struct is built.
 type kpiShipSample struct {
-	Ts   int64                         `json:"ts"`
-	Vals map[string]map[string]float64 `json:"vals,omitempty"`
+	Ts       int64                          `json:"ts"`
+	Vals     map[string]map[string]float64  `json:"vals,omitempty"`
+	PythonGC map[string]kpiPythonGCSnapshot `json:"python_gc,omitempty"`
 }
 
 // kpiShipReport is the daemon → center POST body.
@@ -179,7 +180,7 @@ func readKPILines(path string, offset, size int64) ([]kpiShipSample, int64, erro
 		if err := json.Unmarshal(line, &sample); err != nil {
 			continue
 		}
-		if len(sample.Vals) == 0 {
+		if len(sample.Vals) == 0 && len(sample.PythonGC) == 0 {
 			continue // CPU-only line
 		}
 		samples = append(samples, sample)

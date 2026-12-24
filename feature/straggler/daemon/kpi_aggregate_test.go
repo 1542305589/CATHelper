@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -91,6 +92,240 @@ func TestKPIAggregateEndpointUsesLocalLatestWindowAndRules(t *testing.T) {
 	}
 	if got := resp.Vals["0"]["rx_pfc_pkt"]; got != 30 {
 		t.Fatalf("short-window rx_pfc_pkt = %v, want 30", got)
+	}
+}
+
+func TestKPIAggregatePythonGCMetrics(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "straggler_kpi_2026-12-24.jsonl")
+	type row struct {
+		ts          int64
+		collections [3]float64
+		uncollect   [3]float64
+		durations   [3][]float64
+		rss         float64
+		pss         float64
+		dirty       float64
+	}
+	rows := []row{
+		{ts: 1000, collections: [3]float64{0, 0, 0}, uncollect: [3]float64{0, 0, 0}, durations: [3][]float64{{}, {1.0}, {2.5, 3.5}}, rss: 9999, pss: 1, dirty: 1},
+		{ts: 1060, collections: [3]float64{10, 1, 0}, uncollect: [3]float64{1, 0, 0}, durations: [3][]float64{{9.0}, {4.0}, {}}, rss: 9999, pss: 2, dirty: 2},
+		{ts: 1120, collections: [3]float64{20, 2, 0}, uncollect: [3]float64{2, 0, 0}, durations: [3][]float64{{}, {}, {}}, rss: 9999, pss: 3, dirty: 3},
+		{ts: 1180, collections: [3]float64{30, 3, 0}, uncollect: [3]float64{3, 0, 0}, durations: [3][]float64{{}, {}, {}}, rss: 9999, pss: 4, dirty: 4},
+		{ts: 1240, collections: [3]float64{50, 5, 0}, uncollect: [3]float64{5, 1, 0}, durations: [3][]float64{{0.01}, {1.0}, {}}, rss: 100, pss: 100, dirty: 100},
+		{ts: 1250, collections: [3]float64{54, 5, 0}, uncollect: [3]float64{6, 2, 1}, durations: [3][]float64{{0.5}, {}, {}}, rss: 100, pss: 100, dirty: 100},
+		{ts: 1260, collections: [3]float64{58, 6, 0}, uncollect: [3]float64{6, 2, 1}, durations: [3][]float64{{}, {2.0}, {}}, rss: 100, pss: 100, dirty: 100},
+		{ts: 1270, collections: [3]float64{62, 6, 0}, uncollect: [3]float64{7, 3, 2}, durations: [3][]float64{{}, {}, {}}, rss: 100, pss: 100, dirty: 100},
+		{ts: 1280, collections: [3]float64{66, 7, 0}, uncollect: [3]float64{7, 3, 2}, durations: [3][]float64{{}, {}, {}}, rss: 100, pss: 100, dirty: 100},
+		{ts: 1300, collections: [3]float64{70, 8, 0}, uncollect: [3]float64{8, 4, 2}, durations: [3][]float64{{0.2, 0.05}, {5.5, 0.5}, {}}, rss: 1000, pss: 2222, dirty: 3333},
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		line := map[string]any{
+			"ts": r.ts,
+			"vals": map[string]any{
+				"0": map[string]float64{"power": 100},
+				"1": map[string]float64{"power": 100},
+			},
+			"python_gc": map[string]any{
+				"11804": map[string]any{
+					"pid": 11804, "ts": float64(r.ts), "comm": "VLLM::Worker_DP0_TP1_EP1",
+					"rss_bytes":           r.rss,
+					"pss_bytes":           r.pss,
+					"private_dirty_bytes": r.dirty,
+					"gc_stats": []map[string]any{
+						{"collections": r.collections[0], "collected": 0, "uncollectable": r.uncollect[0]},
+						{"collections": r.collections[1], "collected": 0, "uncollectable": r.uncollect[1]},
+						{"collections": r.collections[2], "collected": 0, "uncollectable": r.uncollect[2]},
+					},
+					"durations": [][]float64{r.durations[0], r.durations[1], r.durations[2]},
+				},
+			},
+		}
+		raw, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.Write(append(raw, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	d := New(Config{KpiDir: dir}, nil)
+	rr := serveDaemon(d, http.MethodPost, "/daemon/kpi/aggregate", `{"window_sec":60}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("aggregate status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp kpiAggregateResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	gc := resp.Vals["11804"]
+	if gc == nil {
+		t.Fatalf("vals missing python_gc pid entry: %+v", resp.Vals)
+	}
+	if got := gc["python_gc_gen0_1m_rate"]; math.Abs(got-20.0/60.0) > 1e-9 {
+		t.Fatalf("gen0 1m rate = %v, want 20/60", got)
+	}
+	if got := gc["python_gc_gen0_1m_max_dur"]; got != 0.5 {
+		t.Fatalf("gen0 1m max_dur = %v, want 0.5", got)
+	}
+	if got := gc["python_gc_gen0_uncollected"]; got != 3 {
+		t.Fatalf("gen0 uncollected delta = %v, want 3", got)
+	}
+	if got := gc["python_gc_gen1_5m_rate"]; math.Abs(got-8.0/300.0) > 1e-9 {
+		t.Fatalf("gen1 5m rate = %v, want 8/300", got)
+	}
+	if got := gc["python_gc_gen1_5m_max_dur"]; got != 5.5 {
+		t.Fatalf("gen1 5m max_dur = %v, want 5.5", got)
+	}
+	if got := gc["python_gc_gen1_uncollected"]; got != 3 {
+		t.Fatalf("gen1 uncollected delta = %v, want 3", got)
+	}
+	if got := gc["python_gc_gen2_last_dur"]; got != 3.5 {
+		t.Fatalf("gen2 last_dur = %v, want retained 3.5", got)
+	}
+	if got := gc["python_gc_gen2_uncollected"]; got != 2 {
+		t.Fatalf("gen2 uncollected delta = %v, want 2", got)
+	}
+	if got := gc["rss"]; got != 100 {
+		t.Fatalf("rss = %v, want midmean 100 over detection window", got)
+	}
+	if got := gc["pss"]; got != 2222 {
+		t.Fatalf("pss = %v, want latest 2222", got)
+	}
+	if got := gc["private_dirty"]; got != 3333 {
+		t.Fatalf("private_dirty = %v, want latest 3333", got)
+	}
+	if resp.SampleCount != 6 {
+		t.Fatalf("sample_count = %d, want 6 samples in 60s detection window", resp.SampleCount)
+	}
+	wantNames := map[string]bool{
+		"python_gc_gen0_1m_rate": true, "python_gc_gen0_1m_max_dur": true,
+		"python_gc_gen0_uncollected": true, "python_gc_gen1_5m_rate": true,
+		"python_gc_gen1_5m_max_dur": true, "python_gc_gen1_uncollected": true,
+		"python_gc_gen2_last_dur": true, "python_gc_gen2_uncollected": true,
+		"rss": true, "pss": true, "private_dirty": true,
+	}
+	for _, name := range resp.MetricNames {
+		delete(wantNames, name)
+	}
+	if len(wantNames) != 0 {
+		t.Fatalf("metric_names missing python_gc metrics: %v", wantNames)
+	}
+}
+
+func TestKPIAggregatePythonGCInsufficientFixedWindowOmitsRateAndMaxDur(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "straggler_kpi_2026-12-24.jsonl")
+	makeLine := func(ts int64, collections, uncollect float64, durations [3][]float64, rss, pss, dirty float64) string {
+		line := map[string]any{
+			"ts":   ts,
+			"vals": map[string]any{"0": map[string]float64{"power": 100}},
+			"python_gc": map[string]any{
+				"2001": map[string]any{
+					"pid": 2001, "ts": float64(ts), "comm": "worker",
+					"rss_bytes": rss, "pss_bytes": pss, "private_dirty_bytes": dirty,
+					"gc_stats": []map[string]any{
+						{"collections": collections, "collected": 0, "uncollectable": uncollect},
+						{"collections": collections, "collected": 0, "uncollectable": uncollect},
+						{"collections": 0, "collected": 0, "uncollectable": 0},
+					},
+					"durations": [][]float64{durations[0], durations[1], durations[2]},
+				},
+			},
+		}
+		raw, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	writeKPIJSONL(t, dir, makeLine(1000, 1, 1, [3][]float64{{0.1}, {1.0}, {}}, 100, 10, 20), makeLine(1030, 2, 2, [3][]float64{{0.2}, {2.0}, {}}, 200, 30, 40))
+	d := New(Config{KpiDir: dir}, nil)
+	rr := serveDaemon(d, http.MethodPost, "/daemon/kpi/aggregate", `{"window_sec":30}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("aggregate status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp kpiAggregateResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	gc := resp.Vals["2001"]
+	if gc == nil {
+		t.Fatalf("vals missing python_gc entry: %+v", resp.Vals)
+	}
+	for _, name := range []string{
+		"python_gc_gen0_1m_rate", "python_gc_gen0_1m_max_dur",
+		"python_gc_gen1_5m_rate", "python_gc_gen1_5m_max_dur",
+	} {
+		if _, ok := gc[name]; ok {
+			t.Fatalf("%s should be omitted when fixed window history is insufficient: %+v", name, gc)
+		}
+	}
+	if got := gc["python_gc_gen0_uncollected"]; got != 1 {
+		t.Fatalf("gen0 uncollected = %v, want 1", got)
+	}
+	if got := gc["rss"]; got != 150 {
+		t.Fatalf("rss = %v, want midmean 150", got)
+	}
+	if got := gc["pss"]; got != 30 || gc["private_dirty"] != 40 {
+		t.Fatalf("pss/private_dirty = %v/%v, want 30/40", gc["pss"], gc["private_dirty"])
+	}
+	_ = path
+}
+
+func TestKPIAggregatePythonGCUncollectedOmittedWithSingleSample(t *testing.T) {
+	dir := t.TempDir()
+	writeKPIJSONL(t, dir,
+		`{"ts":1000,"vals":{"0":{"power":100}},"python_gc":{"3001":{"pid":3001,"rss_bytes":10,"pss_bytes":20,"private_dirty_bytes":30,"gc_stats":[{"collections":1,"collected":0,"uncollectable":5},{"collections":0,"collected":0,"uncollectable":1},{"collections":0,"collected":0,"uncollectable":0}],"durations":[[],[],[]]}}}`,
+	)
+	d := New(Config{KpiDir: dir}, nil)
+	rr := serveDaemon(d, http.MethodPost, "/daemon/kpi/aggregate", `{"window_sec":10}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("aggregate status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp kpiAggregateResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	gc := resp.Vals["3001"]
+	for _, name := range []string{
+		"python_gc_gen0_uncollected", "python_gc_gen1_uncollected", "python_gc_gen2_uncollected",
+	} {
+		if _, ok := gc[name]; ok {
+			t.Fatalf("%s should be omitted with a single detection-window sample: %+v", name, gc)
+		}
+	}
+}
+
+func TestKPIAggregatePythonGCGen2LastDurPersistsAcrossLongGap(t *testing.T) {
+	dir := t.TempDir()
+	writeKPIJSONL(t, dir,
+		`{"ts":1000,"vals":{"0":{"power":100}},"python_gc":{"4001":{"pid":4001,"rss_bytes":10,"pss_bytes":20,"private_dirty_bytes":30,"gc_stats":[{"collections":0,"collected":0,"uncollectable":0},{"collections":0,"collected":0,"uncollectable":0},{"collections":0,"collected":0,"uncollectable":0}],"durations":[[],[],[2.5,7.5]]}}}`,
+		`{"ts":100000,"vals":{"0":{"power":100}},"python_gc":{"4001":{"pid":4001,"rss_bytes":10,"pss_bytes":20,"private_dirty_bytes":30,"gc_stats":[{"collections":0,"collected":0,"uncollectable":0},{"collections":0,"collected":0,"uncollectable":0},{"collections":0,"collected":0,"uncollectable":0}],"durations":[[],[],[]]}}}`,
+	)
+	d := New(Config{KpiDir: dir}, nil)
+	rr := serveDaemon(d, http.MethodPost, "/daemon/kpi/aggregate", `{"window_sec":10}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("aggregate status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp kpiAggregateResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	gc := resp.Vals["4001"]
+	if gc == nil {
+		t.Fatalf("vals missing pid entry: %+v", resp.Vals)
+	}
+	if got := gc["python_gc_gen2_last_dur"]; got != 7.5 {
+		t.Fatalf("gen2 last_dur across long gap = %v, want persistent 7.5", got)
 	}
 }
 
