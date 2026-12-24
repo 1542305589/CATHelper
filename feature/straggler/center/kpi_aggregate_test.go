@@ -245,7 +245,7 @@ func TestKPIDevicesAndFilterRefreshFromDaemonsWhenStoreEmpty(t *testing.T) {
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
 				Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 4,
-				MetricNames: []string{"power", "aicore_util", "temp", "python_gc_gen0_1m_rate"},
+				MetricNames: []string{"power", "aicore_util", "temp", "python_gc_gen0_1m_collections"},
 				Processes: []kpiProcessInfo{
 					{PID: 11804, Comm: "VLLM::Worker_DP0_TP1_EP1"},
 					{PID: 9999, Comm: "python"},
@@ -253,8 +253,8 @@ func TestKPIDevicesAndFilterRefreshFromDaemonsWhenStoreEmpty(t *testing.T) {
 				Vals: map[string]map[string]float64{
 					"0":     {"power": 100, "aicore_util": 50, "temp": 40},
 					"1":     {"power": 110, "aicore_util": 50, "temp": 41},
-					"11804": {"python_gc_gen0_1m_rate": 0.5, "rss": 100},
-					"9999":  {"python_gc_gen0_1m_rate": 0.1, "rss": 50},
+					"11804": {"python_gc_gen0_1m_collections": 0.5, "rss": 100},
+					"9999":  {"python_gc_gen0_1m_collections": 0.1, "rss": 50},
 				},
 			})
 		}))
@@ -359,11 +359,11 @@ func TestKPIFilterRefreshUpdatesOptionsWhenStoreAlreadyHasOldMetrics(t *testing.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
 			Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 1,
-			MetricNames: []string{"power", "python_gc_gen0_1m_rate", "rss"},
+			MetricNames: []string{"power", "python_gc_gen0_1m_collections", "rss"},
 			Processes:   []kpiProcessInfo{{PID: 11804, Comm: "VLLM::Worker_DP0_TP1_EP1"}},
 			Vals: map[string]map[string]float64{
 				"0":     {"power": 100},
-				"11804": {"python_gc_gen0_1m_rate": 0.5, "rss": 100},
+				"11804": {"python_gc_gen0_1m_collections": 0.5, "rss": 100},
 			},
 		})
 	}))
@@ -389,7 +389,7 @@ func TestKPIFilterRefreshUpdatesOptionsWhenStoreAlreadyHasOldMetrics(t *testing.
 	}
 	haveGC := false
 	for _, name := range resp.MetricOptions {
-		if name == "python_gc_gen0_1m_rate" {
+		if name == "python_gc_gen0_1m_collections" {
 			haveGC = true
 		}
 	}
@@ -494,7 +494,7 @@ func TestKPIDetectorAllZeroGCMetricIsNormalNotSkipped(t *testing.T) {
 	c := New(Config{DataDir: t.TempDir(), Port: 1})
 	defer func() { _ = c.kpi.Close() }()
 	c.biz["biz"] = &Business{Name: "biz"}
-	if err := c.kpi.SetMetricFilter("biz", []string{"python_gc_gen0_1m_rate"}); err != nil {
+	if err := c.kpi.SetMetricFilter("biz", []string{"python_gc_gen0_1m_collections"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.kpi.ReplaceNodeProcesses("biz", "node-a", []kpiProcessInfo{
@@ -511,9 +511,9 @@ func TestKPIDetectorAllZeroGCMetricIsNormalNotSkipped(t *testing.T) {
 		Business: "biz", Daemon: "d1", Node: "node-a", Ts: base, WindowSec: 10,
 		WindowStart: base - 10, WindowEnd: base, SampleCount: 2,
 		Vals: map[string]map[string]float64{
-			"1001": {"python_gc_gen0_1m_rate": 0},
-			"1002": {"python_gc_gen0_1m_rate": 0},
-			"1004": {"python_gc_gen0_1m_rate": 0},
+			"1001": {"python_gc_gen0_1m_collections": 0},
+			"1002": {"python_gc_gen0_1m_collections": 0},
+			"1004": {"python_gc_gen0_1m_collections": 0},
 		},
 	}); err != nil {
 		t.Fatal(err)

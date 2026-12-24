@@ -27,6 +27,24 @@ func isPythonGCMetricName(name string) bool {
 	return strings.HasPrefix(name, "python_gc_")
 }
 
+// obsoletePythonGCMetricNames were replaced by the collections/delta design
+// (gen1 window also moved from 5m to 10m) and are removed from the dynamic
+// metric-options index / saved metric filter.
+var obsoletePythonGCMetricNames = []string{
+	"python_gc_gen0_1m_rate",
+	"python_gc_gen1_5m_rate",
+	"python_gc_gen1_5m_max_dur",
+}
+
+func isObsoletePythonGCMetricName(name string) bool {
+	for _, obsolete := range obsoletePythonGCMetricNames {
+		if name == obsolete {
+			return true
+		}
+	}
+	return false
+}
+
 func isPythonGCProcessMetrics(metrics map[string]float64) bool {
 	for name := range metrics {
 		if isPythonGCMetricName(name) {

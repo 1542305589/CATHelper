@@ -289,6 +289,12 @@ func newKPIStore(path string, logf func(format string, args ...any)) (*kpiStore,
 			return nil, fmt.Errorf("kpi migration marker: %w", err)
 		}
 	}
+	for _, obsolete := range obsoletePythonGCMetricNames {
+		if _, err := db.Exec(`DELETE FROM kpi_metric_names WHERE metric = ?`, obsolete); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("kpi obsolete metric cleanup: %w", err)
+		}
+	}
 	return &kpiStore{db: db, logf: logf, seriesCache: make(map[string]kpiSeriesCacheEntry)}, nil
 }
 
@@ -1172,6 +1178,13 @@ func (s *kpiStore) MetricFilter(business string) ([]string, error) {
 	if out == nil {
 		out = []string{}
 	}
+	filtered := out[:0]
+	for _, name := range out {
+		if !isObsoletePythonGCMetricName(name) {
+			filtered = append(filtered, name)
+		}
+	}
+	out = filtered
 	return out, nil
 }
 

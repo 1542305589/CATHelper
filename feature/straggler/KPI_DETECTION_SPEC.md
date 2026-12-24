@@ -11,7 +11,7 @@
 - 检测周期：每个业务单独配置，默认 10s，最小 5s，与该业务的 profiler 检测周期完全独立。
 - 检测指标：按守护进程聚合结果中出现过的 metric 动态渲染过滤选项（`kpi_metric_names` 索引维护；同时兼容旧库 `kpi_samples` 中出现过的 metric），所有已上报指标都可勾选检测；默认勾选 `power`、`aicore_util`、`aicore_freq` 与已上报指标的交集。
 - 常见 11 个指标（`temp`、`power`、`aicore_freq`、`aicore_util`、`hbm_bandwidth_util`、`hbm_util`、`tx_bandwidth`、`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty`）均有内置元数据；其中 `rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty` 为累计计数器，由守护进程聚合时计算窗口内增量（`last - first`，处理 64 位回绕）；**增量 > 0 直接判该设备该指标异常，增量 = 0 为正常，不参与 KMeans/major-band 检测**。其它新上报指标按连续指标走空间 KMeans/major-band。
-- 守护进程同时从 JSONL 的 `python_gc`（pid → 原始 `<pid>.json` 快照）计算 Python GC 指标并以 pid 作为 `vals` key 上报：`python_gc_gen0_1m_rate`、`python_gc_gen0_1m_max_dur`、`python_gc_gen0_uncollected`、`python_gc_gen1_5m_rate`、`python_gc_gen1_5m_max_dur`、`python_gc_gen1_uncollected`、`python_gc_gen2_last_dur`、`python_gc_gen2_uncollected`、`rss`、`pss`、`private_dirty`。其中 3 个 `*_uncollected` 是累计计数器，按检测窗口计算 `uncollectable` 增量，增量 > 0 直接判异常，不走 KMeans/major-band；其余指标按连续指标处理。Python GC 指标按**进程维度**检测，与 NPU 卡级指标分离作用域：默认只选择 `comm` 以 `VLLM::Worker` 开头的 vLLM 最底层进程；筛选后的连续 GC 指标继续使用与卡级相同的空间 major-band/KMeans 参数（`k=0` 肘部法或 `k=2` + 正常区间 band），`uncollected` 仍走计数器非 0 直接异常。
+- 守护进程同时从 JSONL 的 `python_gc`（pid → 原始 `<pid>.json` 快照）计算 Python GC 指标并以 pid 作为 `vals` key 上报：`python_gc_gen0_1m_collections`、`python_gc_gen0_1m_max_dur`、`python_gc_gen0_uncollected`、`python_gc_gen1_10m_collections`、`python_gc_gen1_10m_max_dur`、`python_gc_gen1_uncollected`、`python_gc_gen2_last_dur`、`python_gc_gen2_uncollected`、`rss`、`pss`、`private_dirty`。其中 3 个 `*_uncollected` 是累计计数器，按检测窗口计算 `uncollectable` 增量，增量 > 0 直接判异常，不走 KMeans/major-band；其余指标按连续指标处理。Python GC 指标按**进程维度**检测，与 NPU 卡级指标分离作用域：默认只选择 `comm` 以 `VLLM::Worker` 开头的 vLLM 最底层进程；筛选后的连续 GC 指标继续使用与卡级相同的空间 major-band/KMeans 参数（`k=0` 肘部法或 `k=2` + 正常区间 band），`uncollected` 仍走计数器非 0 直接异常。
 - `nic_rx_all_pkg` 若上传也会出现在过滤选项并可检测（按连续指标）；CPU 指标不参与卡级检测。
 - 检测只使用通过中心节点 device 过滤规则的 device，以及通过 metric 过滤勾选的指标。
 - KPI 数据查询只保留内部 SQL，不对外提供 latest/history HTTP API。
@@ -48,8 +48,8 @@ Body: {"window_sec": 60, "metrics": [...]}   // metrics 可选；不传则返回
 - 4 个累计计数器（`rx_pfc_pkt`、`roce_tx_err_pkt`、`roce_out_of_order`、`roce_new_pkt_rty`）：取窗口内 `last - first` 增量并处理 64 位回绕；窗口内只有 1 个样本时**省略该指标字段**（不返回 0）并写入 `metric_names`。
 - 中心把缺失字段按 `missing` 处理，不计为 0，并清零该 `(node, device, metric)` 的连续异常计数。
 - Python GC 指标（`python_gc` 中每个 pid 作为独立 `vals` key，不做 midmean 聚合）：
-  - `python_gc_gen0_1m_rate` / `python_gc_gen0_1m_max_dur`：gen0 在固定最近 1 分钟窗口内的 `collections` 速率（时间差为分母）与最大 `durations[0]`；窗口数据历史不足 1 分钟时省略该字段；窗口已覆盖但没有任何 GC 事件时 `max_dur` 报 `0`（不是缺失）。
-  - `python_gc_gen1_5m_rate` / `python_gc_gen1_5m_max_dur`：gen1 在固定最近 5 分钟窗口内的同理指标；固定窗口与中心 KPI 检测周期无关，数据历史不足 5 分钟时省略；窗口足够但无事件时 `max_dur` 报 `0`。
+  - `python_gc_gen0_1m_collections` / `python_gc_gen0_1m_max_dur`：gen0 在固定最近 1 分钟窗口内的 `collections` 变化量（窗口末累计值减窗口起始累计值，不除以时间）与最大 `durations[0]`；窗口数据历史不足 1 分钟时省略该字段；窗口已覆盖但没有任何 GC 事件时二者均报 `0`（不是缺失）。
+  - `python_gc_gen1_10m_collections` / `python_gc_gen1_10m_max_dur`：gen1 在固定最近 10 分钟窗口内的同理指标；固定窗口与中心 KPI 检测周期无关，数据历史不足 10 分钟时省略；窗口足够但无事件时 `collections`/`max_dur` 报 `0`。
   - `python_gc_gen0_uncollected` / `python_gc_gen1_uncollected` / `python_gc_gen2_uncollected`：在中心提供的检测窗口 `[latest-window_sec, latest]` 内对 `gc_stats[gen].uncollectable` 累积值计算后减前增量（处理 64 位回绕）；窗口内该 pid 不足 2 个快照时省略字段；与网络累计计数器一致，中心检测到增量 > 0 直接判异常。
   - `python_gc_gen2_last_dur`：gen2 最近一次非空 `durations[2]` 列表的最后一个值；即使很久没有新的 gen2 事件也持续保留同一值（守护进程重启后可从本地 JSONL 历史恢复）。
   - `rss`：对中心检测窗口内该 pid 的 `rss_bytes` 取 midmean。

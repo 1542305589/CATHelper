@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"encoding/json"
-	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -108,6 +107,7 @@ func TestKPIAggregatePythonGCMetrics(t *testing.T) {
 		dirty       float64
 	}
 	rows := []row{
+		{ts: 700, collections: [3]float64{0, 0, 0}, uncollect: [3]float64{0, 0, 0}, durations: [3][]float64{{}, {}, {}}, rss: 9999, pss: 1, dirty: 1},
 		{ts: 1000, collections: [3]float64{0, 0, 0}, uncollect: [3]float64{0, 0, 0}, durations: [3][]float64{{}, {1.0}, {2.5, 3.5}}, rss: 9999, pss: 1, dirty: 1},
 		{ts: 1060, collections: [3]float64{10, 1, 0}, uncollect: [3]float64{1, 0, 0}, durations: [3][]float64{{9.0}, {4.0}, {}}, rss: 9999, pss: 2, dirty: 2},
 		{ts: 1120, collections: [3]float64{20, 2, 0}, uncollect: [3]float64{2, 0, 0}, durations: [3][]float64{{}, {}, {}}, rss: 9999, pss: 3, dirty: 3},
@@ -170,8 +170,8 @@ func TestKPIAggregatePythonGCMetrics(t *testing.T) {
 	if gc == nil {
 		t.Fatalf("vals missing python_gc pid entry: %+v", resp.Vals)
 	}
-	if got := gc["python_gc_gen0_1m_rate"]; math.Abs(got-20.0/60.0) > 1e-9 {
-		t.Fatalf("gen0 1m rate = %v, want 20/60", got)
+	if got := gc["python_gc_gen0_1m_collections"]; got != 20 {
+		t.Fatalf("gen0 1m collections = %v, want delta 20", got)
 	}
 	if got := gc["python_gc_gen0_1m_max_dur"]; got != 0.5 {
 		t.Fatalf("gen0 1m max_dur = %v, want 0.5", got)
@@ -179,11 +179,11 @@ func TestKPIAggregatePythonGCMetrics(t *testing.T) {
 	if got := gc["python_gc_gen0_uncollected"]; got != 3 {
 		t.Fatalf("gen0 uncollected delta = %v, want 3", got)
 	}
-	if got := gc["python_gc_gen1_5m_rate"]; math.Abs(got-8.0/300.0) > 1e-9 {
-		t.Fatalf("gen1 5m rate = %v, want 8/300", got)
+	if got := gc["python_gc_gen1_10m_collections"]; got != 8 {
+		t.Fatalf("gen1 10m collections = %v, want delta 8", got)
 	}
-	if got := gc["python_gc_gen1_5m_max_dur"]; got != 5.5 {
-		t.Fatalf("gen1 5m max_dur = %v, want 5.5", got)
+	if got := gc["python_gc_gen1_10m_max_dur"]; got != 5.5 {
+		t.Fatalf("gen1 10m max_dur = %v, want 5.5", got)
 	}
 	if got := gc["python_gc_gen1_uncollected"]; got != 3 {
 		t.Fatalf("gen1 uncollected delta = %v, want 3", got)
@@ -210,9 +210,9 @@ func TestKPIAggregatePythonGCMetrics(t *testing.T) {
 		t.Fatalf("processes metadata = %+v, want pid 11804 with comm", resp.Processes)
 	}
 	wantNames := map[string]bool{
-		"python_gc_gen0_1m_rate": true, "python_gc_gen0_1m_max_dur": true,
-		"python_gc_gen0_uncollected": true, "python_gc_gen1_5m_rate": true,
-		"python_gc_gen1_5m_max_dur": true, "python_gc_gen1_uncollected": true,
+		"python_gc_gen0_1m_collections": true, "python_gc_gen0_1m_max_dur": true,
+		"python_gc_gen0_uncollected": true, "python_gc_gen1_10m_collections": true,
+		"python_gc_gen1_10m_max_dur": true, "python_gc_gen1_uncollected": true,
 		"python_gc_gen2_last_dur": true, "python_gc_gen2_uncollected": true,
 		"rss": true, "pss": true, "private_dirty": true,
 	}
@@ -224,7 +224,7 @@ func TestKPIAggregatePythonGCMetrics(t *testing.T) {
 	}
 }
 
-func TestKPIAggregatePythonGCInsufficientFixedWindowOmitsRateAndMaxDur(t *testing.T) {
+func TestKPIAggregatePythonGCInsufficientFixedWindowOmitsCollectionsAndMaxDur(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "straggler_kpi_2026-12-24.jsonl")
 	makeLine := func(ts int64, collections, uncollect float64, durations [3][]float64, rss, pss, dirty float64) string {
@@ -265,8 +265,8 @@ func TestKPIAggregatePythonGCInsufficientFixedWindowOmitsRateAndMaxDur(t *testin
 		t.Fatalf("vals missing python_gc entry: %+v", resp.Vals)
 	}
 	for _, name := range []string{
-		"python_gc_gen0_1m_rate", "python_gc_gen0_1m_max_dur",
-		"python_gc_gen1_5m_rate", "python_gc_gen1_5m_max_dur",
+		"python_gc_gen0_1m_collections", "python_gc_gen0_1m_max_dur",
+		"python_gc_gen1_10m_collections", "python_gc_gen1_10m_max_dur",
 	} {
 		if _, ok := gc[name]; ok {
 			t.Fatalf("%s should be omitted when fixed window history is insufficient: %+v", name, gc)
@@ -332,6 +332,45 @@ func TestKPIAggregatePythonGCGen2LastDurPersistsAcrossLongGap(t *testing.T) {
 	}
 }
 
+func TestKPIAggregatePythonGCGen1UsesTenMinuteCollectionsWindow(t *testing.T) {
+	dir := t.TempDir()
+	makeLine := func(ts int64, gen1Collections float64) string {
+		line := map[string]any{
+			"ts":   ts,
+			"vals": map[string]any{"0": map[string]float64{"power": 100}},
+			"python_gc": map[string]any{
+				"6001": map[string]any{
+					"pid": 6001, "rss_bytes": 10, "pss_bytes": 20, "private_dirty_bytes": 30,
+					"gc_stats": []map[string]any{
+						{"collections": 1, "collected": 0, "uncollectable": 0},
+						{"collections": gen1Collections, "collected": 0, "uncollectable": 0},
+						{"collections": 0, "collected": 0, "uncollectable": 0},
+					},
+					"durations": [][]float64{{}, {}, {}},
+				},
+			},
+		}
+		raw, err := json.Marshal(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	writeKPIJSONL(t, dir, makeLine(700, 5), makeLine(1000, 8), makeLine(1300, 12))
+	d := New(Config{KpiDir: dir}, nil)
+	rr := serveDaemon(d, http.MethodPost, "/daemon/kpi/aggregate", `{"window_sec":60}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("aggregate status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp kpiAggregateResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if got := resp.Vals["6001"]["python_gc_gen1_10m_collections"]; got != 7 {
+		t.Fatalf("gen1 10m collections = %v, want delta 7 from ts=700 baseline (5 -> 12)", got)
+	}
+}
+
 func TestKPIAggregatePythonGCMaxDurIsZeroWhenWindowCoveredButNoEvents(t *testing.T) {
 	dir := t.TempDir()
 	writeKPIJSONL(t, dir,
@@ -352,8 +391,8 @@ func TestKPIAggregatePythonGCMaxDurIsZeroWhenWindowCoveredButNoEvents(t *testing
 	if !ok || got != 0 {
 		t.Fatalf("gen0 max_dur = %v (present=%v), want present 0 when 1m window is covered but no GC events", got, ok)
 	}
-	if _, ok := gc["python_gc_gen1_5m_max_dur"]; ok {
-		t.Fatalf("gen1 max_dur should still be omitted when 5m history is insufficient: %+v", gc)
+	if _, ok := gc["python_gc_gen1_10m_max_dur"]; ok {
+		t.Fatalf("gen1 max_dur should still be omitted when 10m history is insufficient: %+v", gc)
 	}
 }
 

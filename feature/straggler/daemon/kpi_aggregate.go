@@ -18,28 +18,28 @@ const (
 	kpiAggregateMaxWindowSec = int64(86400)
 	kpiLocalCacheMaxAgeSec   = int64(7200)
 	kpiGCShortWindowSec      = int64(60)
-	kpiGCLongWindowSec       = int64(300)
+	kpiGCLongWindowSec       = int64(600)
 )
 
 const (
-	kpiMetricPythonGCGen0Rate      = "python_gc_gen0_1m_rate"
-	kpiMetricPythonGCGen0MaxDur    = "python_gc_gen0_1m_max_dur"
-	kpiMetricPythonGCGen0Uncollect = "python_gc_gen0_uncollected"
-	kpiMetricPythonGCGen1Rate      = "python_gc_gen1_5m_rate"
-	kpiMetricPythonGCGen1MaxDur    = "python_gc_gen1_5m_max_dur"
-	kpiMetricPythonGCGen1Uncollect = "python_gc_gen1_uncollected"
-	kpiMetricPythonGCGen2LastDur   = "python_gc_gen2_last_dur"
-	kpiMetricPythonGCGen2Uncollect = "python_gc_gen2_uncollected"
-	kpiMetricRSS                   = "rss"
-	kpiMetricPSS                   = "pss"
-	kpiMetricPrivateDirty          = "private_dirty"
+	kpiMetricPythonGCGen0Collections = "python_gc_gen0_1m_collections"
+	kpiMetricPythonGCGen0MaxDur      = "python_gc_gen0_1m_max_dur"
+	kpiMetricPythonGCGen0Uncollect   = "python_gc_gen0_uncollected"
+	kpiMetricPythonGCGen1Collections = "python_gc_gen1_10m_collections"
+	kpiMetricPythonGCGen1MaxDur      = "python_gc_gen1_10m_max_dur"
+	kpiMetricPythonGCGen1Uncollect   = "python_gc_gen1_uncollected"
+	kpiMetricPythonGCGen2LastDur     = "python_gc_gen2_last_dur"
+	kpiMetricPythonGCGen2Uncollect   = "python_gc_gen2_uncollected"
+	kpiMetricRSS                     = "rss"
+	kpiMetricPSS                     = "pss"
+	kpiMetricPrivateDirty            = "private_dirty"
 )
 
 var kpiPythonGCMetricNames = []string{
-	kpiMetricPythonGCGen0Rate,
+	kpiMetricPythonGCGen0Collections,
 	kpiMetricPythonGCGen0MaxDur,
 	kpiMetricPythonGCGen0Uncollect,
-	kpiMetricPythonGCGen1Rate,
+	kpiMetricPythonGCGen1Collections,
 	kpiMetricPythonGCGen1MaxDur,
 	kpiMetricPythonGCGen1Uncollect,
 	kpiMetricPythonGCGen2LastDur,
@@ -233,7 +233,7 @@ func (d *Daemon) appendKPICache(samples []kpiShipSample) {
 }
 
 func (d *Daemon) kpiSamplesForWindow(windowSec int64) ([]kpiShipSample, error) {
-	// GC rate/max-duration metrics use fixed 1m/5m windows independent of the
+	// GC collections/max-duration metrics use fixed 1m/10m windows independent of the
 	// center's detection interval, so always load enough history for them.
 	neededLookback := windowSec
 	if neededLookback < kpiGCLongWindowSec {
@@ -670,8 +670,8 @@ func aggregatePythonGCMetrics(samples []kpiShipSample, latest, detectionWindowSe
 			}
 			values[name] = value
 		}
-		if value, ok := pythonGCRate(points, 0, kpiGCShortWindowSec, latest); ok {
-			put(kpiMetricPythonGCGen0Rate, value)
+		if value, ok := pythonGCCollectionDelta(points, 0, kpiGCShortWindowSec, latest); ok {
+			put(kpiMetricPythonGCGen0Collections, value)
 		}
 		if value, ok := pythonGCMaxDuration(points, 0, kpiGCShortWindowSec, latest); ok {
 			put(kpiMetricPythonGCGen0MaxDur, value)
@@ -679,8 +679,8 @@ func aggregatePythonGCMetrics(samples []kpiShipSample, latest, detectionWindowSe
 		if value, ok := pythonGCUncollectableDelta(points, 0, latest-detectionWindowSec, latest); ok {
 			put(kpiMetricPythonGCGen0Uncollect, value)
 		}
-		if value, ok := pythonGCRate(points, 1, kpiGCLongWindowSec, latest); ok {
-			put(kpiMetricPythonGCGen1Rate, value)
+		if value, ok := pythonGCCollectionDelta(points, 1, kpiGCLongWindowSec, latest); ok {
+			put(kpiMetricPythonGCGen1Collections, value)
 		}
 		if value, ok := pythonGCMaxDuration(points, 1, kpiGCLongWindowSec, latest); ok {
 			put(kpiMetricPythonGCGen1MaxDur, value)
@@ -725,7 +725,7 @@ func pythonGCWindowCovered(points []kpiPythonGCPoint, windowSec, latest int64) b
 	return false
 }
 
-func pythonGCRate(points []kpiPythonGCPoint, gen int, windowSec, latest int64) (float64, bool) {
+func pythonGCCollectionDelta(points []kpiPythonGCPoint, gen int, windowSec, latest int64) (float64, bool) {
 	if !pythonGCWindowCovered(points, windowSec, latest) {
 		return 0, false
 	}
@@ -748,11 +748,12 @@ func pythonGCRate(points []kpiPythonGCPoint, gen int, windowSec, latest int64) (
 		return 0, false
 	}
 	delta := endStats[gen].Collections - baseStats[gen].Collections
-	elapsed := float64(points[endIdx].ts - points[baseIdx].ts)
-	if delta < 0 || elapsed <= 0 {
-		return 0, false
+	if delta < 0 {
+		// Same PID reused after a restart/invalid reset: report no observed
+		// increase rather than a nonsensical negative collection count.
+		delta = 0
 	}
-	return delta / elapsed, true
+	return delta, true
 }
 
 func pythonGCMaxDuration(points []kpiPythonGCPoint, gen int, windowSec, latest int64) (float64, bool) {
