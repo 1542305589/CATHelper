@@ -77,3 +77,15 @@ func scopedKPIValues(current map[int]map[string]float64, metric string) map[int]
 	}
 	return out
 }
+
+func allZeroKPIValues(values map[int]float64) bool {
+	if len(values) == 0 {
+		return false
+	}
+	for _, value := range values {
+		if value != 0 {
+			return false
+		}
+	}
+	return true
+}

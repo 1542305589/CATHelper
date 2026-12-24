@@ -332,6 +332,31 @@ func TestKPIAggregatePythonGCGen2LastDurPersistsAcrossLongGap(t *testing.T) {
 	}
 }
 
+func TestKPIAggregatePythonGCMaxDurIsZeroWhenWindowCoveredButNoEvents(t *testing.T) {
+	dir := t.TempDir()
+	writeKPIJSONL(t, dir,
+		`{"ts":1000,"vals":{"0":{"power":100}},"python_gc":{"5001":{"pid":5001,"rss_bytes":10,"pss_bytes":20,"private_dirty_bytes":30,"gc_stats":[{"collections":1,"collected":0,"uncollectable":0},{"collections":0,"collected":0,"uncollectable":0},{"collections":0,"collected":0,"uncollectable":0}],"durations":[[],[],[]]}}}`,
+		`{"ts":1060,"vals":{"0":{"power":100}},"python_gc":{"5001":{"pid":5001,"rss_bytes":10,"pss_bytes":20,"private_dirty_bytes":30,"gc_stats":[{"collections":1,"collected":0,"uncollectable":0},{"collections":0,"collected":0,"uncollectable":0},{"collections":0,"collected":0,"uncollectable":0}],"durations":[[],[],[]]}}}`,
+	)
+	d := New(Config{KpiDir: dir}, nil)
+	rr := serveDaemon(d, http.MethodPost, "/daemon/kpi/aggregate", `{"window_sec":60}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("aggregate status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var resp kpiAggregateResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	gc := resp.Vals["5001"]
+	got, ok := gc["python_gc_gen0_1m_max_dur"]
+	if !ok || got != 0 {
+		t.Fatalf("gen0 max_dur = %v (present=%v), want present 0 when 1m window is covered but no GC events", got, ok)
+	}
+	if _, ok := gc["python_gc_gen1_5m_max_dur"]; ok {
+		t.Fatalf("gen1 max_dur should still be omitted when 5m history is insufficient: %+v", gc)
+	}
+}
+
 func TestDaemonMatchStoresKPIIntervalAndProtectsAggregate(t *testing.T) {
 	dir := t.TempDir()
 	writeKPIJSONL(t, dir,

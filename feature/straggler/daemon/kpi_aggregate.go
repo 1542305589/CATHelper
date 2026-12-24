@@ -776,7 +776,9 @@ func pythonGCMaxDuration(points []kpiPythonGCPoint, gen int, windowSec, latest i
 			}
 		}
 	}
-	return maxDur, found
+	// Once the full fixed window is covered, no GC events in it is a valid
+	// zero-duration observation; only insufficient history omits the field.
+	return maxDur, true
 }
 
 func pythonGCUncollectableDelta(points []kpiPythonGCPoint, gen int, start, latest int64) (float64, bool) {

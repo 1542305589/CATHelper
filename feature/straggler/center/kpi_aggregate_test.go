@@ -490,6 +490,52 @@ func TestKPIDetectorPythonGCUncollectedIsDirectCounterAnomaly(t *testing.T) {
 	}
 }
 
+func TestKPIDetectorAllZeroGCMetricIsNormalNotSkipped(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	defer func() { _ = c.kpi.Close() }()
+	c.biz["biz"] = &Business{Name: "biz"}
+	if err := c.kpi.SetMetricFilter("biz", []string{"python_gc_gen0_1m_rate"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.kpi.ReplaceNodeProcesses("biz", "node-a", []kpiProcessInfo{
+		{PID: 1001, Comm: "VLLM::Worker_DP0"},
+		{PID: 1002, Comm: "VLLM::Worker_DP1"},
+		{PID: 1004, Comm: "VLLM::Worker_DP2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	base := int64(1_700_000_040)
+	c.kpiDet.now = func() time.Time { return time.Unix(base, 0) }
+	setKPITestLoadState(c, "biz", base, "active")
+	if _, err := c.kpi.InsertAggregated(kpiAggregateSample{
+		Business: "biz", Daemon: "d1", Node: "node-a", Ts: base, WindowSec: 10,
+		WindowStart: base - 10, WindowEnd: base, SampleCount: 2,
+		Vals: map[string]map[string]float64{
+			"1001": {"python_gc_gen0_1m_rate": 0},
+			"1002": {"python_gc_gen0_1m_rate": 0},
+			"1004": {"python_gc_gen0_1m_rate": 0},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.kpiDet.runForBusinessAggregated("biz", 10*time.Second, base,
+		DefaultKPIBandLow, DefaultKPIBandHigh, 0, DefaultKPINSigma(), 0); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := c.kpi.DebugDetails("biz", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("debug rows = %d, want 3", len(rows))
+	}
+	for _, row := range rows {
+		if row.Status != "ok" || row.Value != 0 {
+			t.Fatalf("all-zero GC row = %+v, want normal ok value 0 instead of skipped", row)
+		}
+	}
+}
+
 func TestKPIDetectorProcessSelectionAndVLLMScope(t *testing.T) {
 	c := New(Config{DataDir: t.TempDir(), Port: 1})
 	defer func() { _ = c.kpi.Close() }()

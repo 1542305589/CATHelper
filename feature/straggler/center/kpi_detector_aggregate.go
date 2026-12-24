@@ -199,6 +199,27 @@ func (d *kpiDetector) processAggregatedNodeCycle(business, node string, cycleEnd
 				values[device] = value
 			}
 		}
+		if isPythonGCMetricName(spec.name) && allZeroKPIValues(values) {
+			for device, metrics := range specCurrent {
+				row := kpiDebugRow{
+					Ts: cycleEnd, Node: node, Device: device, Metric: spec.name, Kind: "space",
+					BandLow: bandLow, BandHigh: bandHigh, LoadState: nodeLoadState,
+				}
+				value, has := metrics[spec.name]
+				if !has {
+					row.Status = "missing"
+					debugRows = append(debugRows, row)
+					continue
+				}
+				row.Value = value
+				row.Center = 0
+				row.Ratio = 1
+				row.BaselineCount = 1
+				row.Status = "ok"
+				debugRows = append(debugRows, row)
+			}
+			continue
+		}
 		baselines, bandAnomalies, clusters := DetectMajorBandDetailed(values, bandLow, bandHigh, kmeansK)
 		anomalyByDevice := make(map[int]bool, len(bandAnomalies))
 		for _, a := range bandAnomalies {
