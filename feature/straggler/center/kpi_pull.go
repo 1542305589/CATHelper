@@ -31,9 +31,26 @@ type kpiAggregateResponse struct {
 }
 
 type kpiPullTarget struct {
-	addr    string
-	baseURL string
-	key     string
+	addr      string
+	baseURL   string
+	key       string
+	container string
+	kpiDir    string
+}
+
+func kpiPullDaemonID(addr, container string) string {
+	if container == "" {
+		return addr
+	}
+	return addr + "#" + container
+}
+
+func kpiPullNodeLabel(node, addr, container string) string {
+	label := kpiNodeLabel(node, addr)
+	if container == "" {
+		return label
+	}
+	return label + "[" + container + "]"
 }
 
 type kpiPullResult struct {
@@ -61,12 +78,23 @@ func (c *Center) runKPIDetection(due kpiDueBusiness) (kpiCycleResult, error) {
 	c.mu.Lock()
 	targets := make([]kpiPullTarget, 0)
 	if b := c.biz[due.name]; b != nil {
-		for _, d := range b.Daemons {
-			targets = append(targets, kpiPullTarget{
-				addr:    d.Addr(),
-				baseURL: d.BaseURL(),
-				key:     d.Key,
-			})
+		if len(b.Targets) > 0 && len(b.Daemons) == 0 {
+			for _, t := range b.Targets {
+				if d := c.nodes[t.NodeAddr]; d != nil {
+					targets = append(targets, kpiPullTarget{
+						addr: t.NodeAddr, baseURL: d.BaseURL(), key: d.Key,
+						container: t.Container, kpiDir: t.KPIDir,
+					})
+				}
+			}
+		} else {
+			for _, d := range b.Daemons {
+				targets = append(targets, kpiPullTarget{
+					addr:    d.Addr(),
+					baseURL: d.BaseURL(),
+					key:     d.Key,
+				})
+			}
 		}
 	}
 	c.mu.Unlock()
@@ -82,21 +110,23 @@ func (c *Center) runKPIDetection(due kpiDueBusiness) (kpiCycleResult, error) {
 				results[i].err = fmt.Errorf("daemon is not matched")
 				return
 			}
-			results[i].resp, results[i].err = pullDaemonKPIAggregate(target.baseURL, target.key, windowSec)
+			results[i].resp, results[i].err = pullDaemonKPIAggregateTargetWithTimeout(
+				target.baseURL, target.key, windowSec, target.container, target.kpiDir, kpiAggregatePullTimeout)
 		}(i, targets[i])
 	}
 	wg.Wait()
 
 	for _, result := range results {
 		addr := result.target.addr
+		daemonID := kpiPullDaemonID(addr, result.target.container)
 		if result.err != nil {
-			c.logf("KPI pull: business=%s daemon=%s: %v", due.name, addr, result.err)
-			c.resetMissingKPIDaemon(due.name, addr)
+			c.logf("KPI pull: business=%s daemon=%s: %v", due.name, daemonID, result.err)
+			c.resetMissingKPIDaemon(due.name, daemonID)
 			continue
 		}
-		node := kpiNodeLabel(result.resp.Node, addr)
+		node := kpiPullNodeLabel(result.resp.Node, addr, result.target.container)
 		if len(result.resp.Vals) == 0 {
-			c.resetMissingKPIDaemon(due.name, addr)
+			c.resetMissingKPIDaemon(due.name, daemonID)
 			c.kpiDet.resetNodeStreaks(kpiNodeKey(due.name, node))
 			continue
 		}
@@ -105,17 +135,17 @@ func (c *Center) runKPIDetection(due kpiDueBusiness) (kpiCycleResult, error) {
 		// non-advancing window means no new raw samples, so treat it as a missing
 		// cycle and reset consecutive-anomaly state instead of counting stale data.
 		if result.resp.WindowEnd > 0 {
-			prevEnd, err := c.kpi.LatestAggregateWindowEnd(due.name, addr)
+			prevEnd, err := c.kpi.LatestAggregateWindowEnd(due.name, daemonID)
 			if err == nil && result.resp.WindowEnd <= prevEnd {
-				c.logf("KPI pull: business=%s daemon=%s stale window_end=%d (previous=%d)", due.name, addr, result.resp.WindowEnd, prevEnd)
-				c.resetMissingKPIDaemon(due.name, addr)
+				c.logf("KPI pull: business=%s daemon=%s stale window_end=%d (previous=%d)", due.name, daemonID, result.resp.WindowEnd, prevEnd)
+				c.resetMissingKPIDaemon(due.name, daemonID)
 				c.kpiDet.resetNodeStreaks(kpiNodeKey(due.name, node))
 				continue
 			}
 		}
 		rows, err := c.kpi.InsertAggregated(kpiAggregateSample{
 			Business:    due.name,
-			Daemon:      addr,
+			Daemon:      daemonID,
 			Node:        node,
 			Ts:          cycleEnd,
 			WindowSec:   windowSec,
@@ -126,17 +156,17 @@ func (c *Center) runKPIDetection(due kpiDueBusiness) (kpiCycleResult, error) {
 			Vals:        result.resp.Vals,
 		})
 		if err != nil {
-			c.logf("KPI pull: store aggregate business=%s daemon=%s: %v", due.name, addr, err)
-			c.resetMissingKPIDaemon(due.name, addr)
+			c.logf("KPI pull: store aggregate business=%s daemon=%s: %v", due.name, daemonID, err)
+			c.resetMissingKPIDaemon(due.name, daemonID)
 			continue
 		}
 		if processes := processesFromAggregateResponse(node, result.resp); len(processes) > 0 {
 			if err := c.kpi.ReplaceNodeProcesses(due.name, node, processes); err != nil {
-				c.logf("KPI pull: store processes business=%s daemon=%s: %v", due.name, addr, err)
+				c.logf("KPI pull: store processes business=%s daemon=%s: %v", due.name, daemonID, err)
 			}
 		}
 		if rows == 0 || len(result.resp.Vals) == 0 {
-			c.resetMissingKPIDaemon(due.name, addr)
+			c.resetMissingKPIDaemon(due.name, daemonID)
 			if c.kpiDet != nil {
 				c.kpiDet.resetNodeStreaks(kpiNodeKey(due.name, node))
 			}
@@ -187,12 +217,23 @@ func (c *Center) refreshKPIMetadata(business string) {
 	intervalSec := int64(defaultKPIDetectInterval.Seconds())
 	if b != nil {
 		intervalSec = int64(kpiBusinessInterval(b, c.cfg.KPIDetectInterval).Seconds())
-		for _, d := range b.Daemons {
-			targets = append(targets, kpiPullTarget{
-				addr:    d.Addr(),
-				baseURL: d.BaseURL(),
-				key:     d.Key,
-			})
+		if len(b.Targets) > 0 && len(b.Daemons) == 0 {
+			for _, t := range b.Targets {
+				if d := c.nodes[t.NodeAddr]; d != nil {
+					targets = append(targets, kpiPullTarget{
+						addr: t.NodeAddr, baseURL: d.BaseURL(), key: d.Key,
+						container: t.Container, kpiDir: t.KPIDir,
+					})
+				}
+			}
+		} else {
+			for _, d := range b.Daemons {
+				targets = append(targets, kpiPullTarget{
+					addr:    d.Addr(),
+					baseURL: d.BaseURL(),
+					key:     d.Key,
+				})
+			}
 		}
 	}
 	c.mu.Unlock()
@@ -214,8 +255,8 @@ func (c *Center) refreshKPIMetadata(business string) {
 				results[i].err = fmt.Errorf("daemon is not matched")
 				return
 			}
-			results[i].resp, results[i].err = pullDaemonKPIAggregateWithTimeout(
-				target.baseURL, target.key, intervalSec, kpiMetadataPullTimeout)
+			results[i].resp, results[i].err = pullDaemonKPIAggregateTargetWithTimeout(
+				target.baseURL, target.key, intervalSec, target.container, target.kpiDir, kpiMetadataPullTimeout)
 		}(i, targets[i])
 	}
 	wg.Wait()
@@ -227,7 +268,7 @@ func (c *Center) refreshKPIMetadata(business string) {
 		if result.err != nil {
 			continue
 		}
-		node := kpiNodeLabel(result.resp.Node, result.target.addr)
+		node := kpiPullNodeLabel(result.resp.Node, result.target.addr, result.target.container)
 		devices := devicesByNode[node]
 		if devices == nil {
 			devices = make(map[int]bool)
@@ -337,10 +378,16 @@ func pullDaemonKPIAggregate(baseURL, key string, windowSec int64) (kpiAggregateR
 }
 
 func pullDaemonKPIAggregateWithTimeout(baseURL, key string, windowSec int64, timeout time.Duration) (kpiAggregateResponse, error) {
+	return pullDaemonKPIAggregateTargetWithTimeout(baseURL, key, windowSec, "", "", timeout)
+}
+
+func pullDaemonKPIAggregateTargetWithTimeout(baseURL, key string, windowSec int64, container, kpiDir string, timeout time.Duration) (kpiAggregateResponse, error) {
 	var resp kpiAggregateResponse
 	body, err := json.Marshal(struct {
-		WindowSec int64 `json:"window_sec"`
-	}{WindowSec: windowSec})
+		WindowSec int64  `json:"window_sec"`
+		Container string `json:"container,omitempty"`
+		KPIDir    string `json:"kpi_dir,omitempty"`
+	}{WindowSec: windowSec, Container: container, KPIDir: kpiDir})
 	if err != nil {
 		return resp, err
 	}

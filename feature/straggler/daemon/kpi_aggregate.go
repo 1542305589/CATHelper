@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -82,6 +83,8 @@ type kpiPythonGCSnapshot struct {
 // fixed clock offset from the center, and their local raw data is authoritative.
 type kpiAggregateRequest struct {
 	WindowSec int64    `json:"window_sec"`
+	Container string   `json:"container,omitempty"`
+	KPIDir    string   `json:"kpi_dir,omitempty"`
 	Metrics   []string `json:"metrics,omitempty"`
 }
 
@@ -148,7 +151,11 @@ func (d *Daemon) handleDaemonKPIAggregate(w http.ResponseWriter, r *http.Request
 		// changed center interval takes effect without another /daemon/match.
 		d.SetKPIInterval(req.WindowSec)
 	}
-	samples, err := d.kpiSamplesForWindow(windowSec)
+	dir := strings.TrimSpace(req.KPIDir)
+	if dir == "" {
+		dir = d.cfg.KpiDir
+	}
+	samples, err := d.kpiSamplesForWindowDir(dir, windowSec)
 	if err != nil {
 		http.Error(w, "load local KPI samples: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -233,17 +240,24 @@ func (d *Daemon) appendKPICache(samples []kpiShipSample) {
 }
 
 func (d *Daemon) kpiSamplesForWindow(windowSec int64) ([]kpiShipSample, error) {
+	return d.kpiSamplesForWindowDir(d.cfg.KpiDir, windowSec)
+}
+
+func (d *Daemon) kpiSamplesForWindowDir(dir string, windowSec int64) ([]kpiShipSample, error) {
 	// GC collections/max-duration metrics use fixed 1m/10m windows independent of the
 	// center's detection interval, so always load enough history for them.
 	neededLookback := windowSec
 	if neededLookback < kpiGCLongWindowSec {
 		neededLookback = kpiGCLongWindowSec
 	}
-	// Prefer the recent in-memory cache when it fully covers the requested
-	// history; otherwise read the raw JSONL files from disk.
-	d.kpiSamplesMu.Lock()
-	cached := append([]kpiShipSample(nil), d.kpiSamples...)
-	d.kpiSamplesMu.Unlock()
+	// Prefer the recent in-memory cache only for the daemon's configured default
+	// KPI directory; per-target custom directories fall back to reading files.
+	var cached []kpiShipSample
+	if dir != "" && dir == d.cfg.KpiDir {
+		d.kpiSamplesMu.Lock()
+		cached = append([]kpiShipSample(nil), d.kpiSamples...)
+		d.kpiSamplesMu.Unlock()
+	}
 	if len(cached) > 0 {
 		var minTs, maxTs int64
 		for i, sample := range cached {
@@ -258,17 +272,17 @@ func (d *Daemon) kpiSamplesForWindow(windowSec int64) ([]kpiShipSample, error) {
 			return cached, nil
 		}
 	}
-	if d.cfg.KpiDir == "" {
+	if dir == "" {
 		return cached, nil
 	}
 	// Fallback file scans cover a generous history (up to the local cache age)
-	// so gen2's rare last-duration and the fixed 5m GC window remain available
+	// so gen2's rare last-duration and the fixed 10m GC window remain available
 	// immediately after a daemon restart.
 	readLookback := neededLookback
 	if readLookback < kpiLocalCacheMaxAgeSec {
 		readLookback = kpiLocalCacheMaxAgeSec
 	}
-	samples, gen2Points, scanErr := readLocalKPISamplesWithGen2(d.cfg.KpiDir, readLookback)
+	samples, gen2Points, scanErr := readLocalKPISamplesWithGen2(dir, readLookback)
 	if len(gen2Points) > 0 {
 		d.recordPythonGCGen2Points(gen2Points)
 	}
