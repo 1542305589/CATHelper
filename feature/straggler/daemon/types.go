@@ -25,6 +25,8 @@ type Config struct {
 	Thresholds       config.Thresholds // independent detection thresholds (per-daemon, adjustable at runtime)
 	DebugOutput      bool              // --debug-output：结果含所有正常卡的诊断分
 	DumpProfilerData bool              // --dump-profiler-data：把原始 profiler 数据复制到每轮结果目录
+	StateDir         string            // host daemon persistent node state directory (empty = no persistence)
+	InstallCacheDir  string            // host cache for container install packages (default ./daemon_install_cache)
 }
 
 // DefaultConfig returns a Config with sensible defaults (CLI overrides).

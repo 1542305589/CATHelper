@@ -1,0 +1,149 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type fakeContainerRuntime struct {
+	dynoInstalled      bool
+	dynologInstalled   bool
+	msmonitorInstalled bool
+	installFail        bool
+	dynologRunning     bool
+	execs              []string
+	copiedTo           []string
+	started            []string
+}
+
+func (f *fakeContainerRuntime) Exec(_ context.Context, _ string, args ...string) ([]byte, error) {
+	joined := strings.Join(args, " ")
+	f.execs = append(f.execs, joined)
+	switch {
+	case len(args) >= 2 && (args[0] == "python3" || args[0] == "python") && strings.Contains(joined, "sys.version_info"):
+		return []byte("3.10\n"), nil
+	case len(args) >= 2 && (args[0] == "python3" || args[0] == "python") && strings.Contains(joined, "import msmonitor"):
+		if f.msmonitorInstalled {
+			return nil, nil
+		}
+		return nil, errors.New("msmonitor missing")
+	case len(args) >= 2 && args[0] == "dyno":
+		if f.dynoInstalled {
+			return []byte("dyno help"), nil
+		}
+		return nil, errors.New("dyno missing")
+	case len(args) >= 2 && args[0] == "dynolog" && strings.Contains(joined, "--help"):
+		if f.dynologInstalled {
+			return []byte("dynolog help"), nil
+		}
+		return nil, errors.New("dynolog missing")
+	case args[0] == "sh" && strings.Contains(joined, "dpkg"):
+		if f.installFail {
+			return nil, errors.New("dpkg failed")
+		}
+		f.dynoInstalled = true
+		f.dynologInstalled = true
+		return nil, nil
+	case args[0] == "sh" && strings.Contains(joined, "pgrep"):
+		if f.dynologRunning {
+			return nil, nil
+		}
+		return nil, errors.New("not running")
+	case (args[0] == "python3" || args[0] == "python") && strings.Contains(joined, "pip"):
+		if f.installFail {
+			return nil, errors.New("pip failed")
+		}
+		f.msmonitorInstalled = true
+		return nil, nil
+	case args[0] == "sh" && strings.Contains(joined, "mkdir"):
+		return nil, nil
+	default:
+		return nil, errors.New("unexpected exec: " + joined)
+	}
+}
+
+func (f *fakeContainerRuntime) CopyFrom(context.Context, string, string, string) error { return nil }
+func (f *fakeContainerRuntime) CopyTo(_ context.Context, src, _, dst string) error {
+	f.copiedTo = append(f.copiedTo, src+" -> "+dst)
+	return nil
+}
+func (f *fakeContainerRuntime) StartDetached(_ context.Context, _ string, args ...string) error {
+	f.started = append(f.started, strings.Join(args, " "))
+	return nil
+}
+
+func TestContainerManagerAlreadyInstalled(t *testing.T) {
+	rt := &fakeContainerRuntime{dynoInstalled: true, dynologInstalled: true, msmonitorInstalled: true}
+	m := NewContainerManager(rt, t.TempDir(), nil)
+	caps, err := m.EnsureContainer(context.Background(), "worker-a")
+	if err != nil {
+		t.Fatalf("EnsureContainer: %v", err)
+	}
+	if !caps.Ready || !caps.DynoOK || !caps.DynologOK || !caps.MsmonitorOK {
+		t.Fatalf("caps = %+v, want ready", caps)
+	}
+	if len(rt.copiedTo) != 0 {
+		t.Fatalf("copied files = %v, want none", rt.copiedTo)
+	}
+}
+
+func TestContainerManagerInstallsMissingFromHostCache(t *testing.T) {
+	cache := t.TempDir()
+	for _, name := range []string{
+		"dynolog_0.3.2_1_aarch64.deb",
+		"mindstudio_monitor-26.2.0-cp310-cp310-linux_aarch64.whl",
+	} {
+		if err := os.WriteFile(filepath.Join(cache, name), []byte("pkg"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rt := &fakeContainerRuntime{}
+	m := NewContainerManager(rt, cache, nil)
+	caps, err := m.EnsureContainer(context.Background(), "worker-a")
+	if err != nil {
+		t.Fatalf("EnsureContainer: %v", err)
+	}
+	if !caps.Ready {
+		t.Fatalf("caps = %+v, want ready", caps)
+	}
+	if len(rt.copiedTo) != 2 {
+		t.Fatalf("copied files = %v, want dynolog deb + wheel", rt.copiedTo)
+	}
+	joined := strings.Join(rt.execs, "\n")
+	if !strings.Contains(joined, "dpkg -i") || !strings.Contains(joined, "pip install --no-index") {
+		t.Fatalf("install commands missing:\n%s", joined)
+	}
+}
+
+func TestContainerManagerInstallFailureIsReported(t *testing.T) {
+	cache := t.TempDir()
+	_ = os.WriteFile(filepath.Join(cache, "dynolog_0.3.2_1_aarch64.deb"), []byte("pkg"), 0o644)
+	_ = os.WriteFile(filepath.Join(cache, "mindstudio_monitor-26.2.0-cp310-cp310-linux_aarch64.whl"), []byte("pkg"), 0o644)
+	rt := &fakeContainerRuntime{installFail: true}
+	m := NewContainerManager(rt, cache, nil)
+	if _, err := m.EnsureContainer(context.Background(), "worker-a"); err == nil {
+		t.Fatal("EnsureContainer should fail when install fails")
+	}
+}
+
+func TestContainerManagerEnsureDynologStartsWhenMissing(t *testing.T) {
+	rt := &fakeContainerRuntime{dynoInstalled: true, dynologInstalled: true}
+	m := NewContainerManager(rt, t.TempDir(), nil)
+	port, err := m.EnsureDynolog(context.Background(), "worker-a")
+	if err != nil {
+		t.Fatalf("EnsureDynolog: %v", err)
+	}
+	if port != defaultDynologPort || len(rt.started) != 1 || !strings.Contains(rt.started[0], "dynolog --enable-ipc-monitor") {
+		t.Fatalf("port=%d started=%v", port, rt.started)
+	}
+	rt.dynologRunning = true
+	rt.started = nil
+	port, err = m.EnsureDynolog(context.Background(), "worker-a")
+	if err != nil || port != defaultDynologPort || len(rt.started) != 0 {
+		t.Fatalf("existing dynolog: port=%d started=%v err=%v", port, rt.started, err)
+	}
+}

@@ -55,6 +55,10 @@ type Daemon struct {
 
 	progress *progressLog // live per-cycle stage log shown terminal-style in the console
 
+	containerMgr *ContainerManager
+	containersMu sync.Mutex
+	containers   map[string]ContainerCapabilities
+
 	// managed (center-node) matching state — in-memory only, never persisted.
 	// A daemon matches at most one center; the center re-generates the key per
 	// match, so either side restarting forces a re-match.
@@ -102,7 +106,7 @@ func New(cfg Config, detect DetectFunc) *Daemon {
 			cfg.ProfilerDir = abs
 		}
 	}
-	return &Daemon{
+	d := &Daemon{
 		cfg:        cfg,
 		detect:     detect,
 		st:         newStore(),
@@ -113,7 +117,11 @@ func New(cfg Config, detect DetectFunc) *Daemon {
 		thresholds: cfg.Thresholds,
 		stopCh:     make(chan struct{}),
 		progress:   newProgressLog(),
+		containers: make(map[string]ContainerCapabilities),
 	}
+	d.containerMgr = NewContainerManager(DockerRuntime{}, cfg.InstallCacheDir, d.logf)
+	d.loadNodeState()
+	return d
 }
 
 // Run starts the HTTP server and dynolog, then cycles on the interval ticker
@@ -158,15 +166,25 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// startup. nextRun is set so /status shows the scheduled first run; use
 	// POST /daemon/trigger for an immediate cycle.
 	d.mu.Lock()
-	d.nextRun = time.Now().Add(d.interval)
-	d.timer = time.NewTimer(d.interval)
-	// The HTTP server starts before this point, so a Pause could already have
-	// arrived; in that case the timer must not stay armed (Start() re-arms).
-	if d.state == "paused" {
+	if d.state == "managed" {
+		// Persistent host-daemon match state loaded from disk: resume reverse
+		// heartbeat without arming the self-run timer.
 		d.nextRun = time.Time{}
+		d.timer = time.NewTimer(time.Hour)
 		d.timer.Stop()
+		d.mu.Unlock()
+		go d.heartbeatLoop()
+	} else {
+		d.nextRun = time.Now().Add(d.interval)
+		d.timer = time.NewTimer(d.interval)
+		// The HTTP server starts before this point, so a Pause could already have
+		// arrived; in that case the timer must not stay armed (Start() re-arms).
+		if d.state == "paused" {
+			d.nextRun = time.Time{}
+			d.timer.Stop()
+		}
+		d.mu.Unlock()
 	}
-	d.mu.Unlock()
 	defer d.stopTimer()
 
 	for {
@@ -733,6 +751,7 @@ func (d *Daemon) Match(centerAddr, key, business, daemonID string, interval time
 		if interval > 0 {
 			d.centerInterval = interval
 		}
+		d.saveNodeStateLocked()
 		d.logf("re-matched by center %s (business=%s daemon=%s)", centerAddr, business, daemonID)
 		return nil
 	}
@@ -746,6 +765,7 @@ func (d *Daemon) Match(centerAddr, key, business, daemonID string, interval time
 	d.state = "managed"
 	d.nextRun = time.Time{}
 	d.stopTimer()
+	d.saveNodeStateLocked()
 	go d.heartbeatLoop()
 	d.logf("matched by center %s (business=%s daemon=%s)", centerAddr, business, daemonID)
 	return nil
@@ -765,6 +785,7 @@ func (d *Daemon) Unmatch() {
 	d.daemonID = ""
 	d.state = "running"
 	d.pending = false
+	d.saveNodeStateLocked()
 	// Align the self-trigger cadence with the center's business interval and
 	// schedule the first self-trigger one FULL interval out: losing the center
 	// must not replay the rounds it missed (no catch-up burst).

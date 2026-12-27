@@ -46,6 +46,8 @@ func (d *Daemon) httpServer() *http.Server {
 	mux.HandleFunc("POST /daemon/trigger", d.handleDaemonTrigger)
 	mux.HandleFunc("POST /daemon/match", d.handleDaemonMatch)
 	mux.HandleFunc("POST /daemon/kpi/aggregate", d.handleDaemonKPIAggregate)
+	mux.HandleFunc("POST /daemon/container/install", d.handleDaemonContainerInstall)
+	mux.HandleFunc("GET /daemon/containers", d.handleDaemonContainers)
 	mux.HandleFunc("POST /daemon/unmatch", d.handleDaemonUnmatch)
 	mux.HandleFunc("GET /daemon/match_status", d.handleDaemonMatchStatus)
 	mux.HandleFunc("GET /straggler/progress/{id}", d.handleProgressByID)
@@ -626,6 +628,51 @@ func (d *Daemon) handleDaemonMatchStatus(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, map[string]any{"state": state, "matched": false, "other": true, "center": center, "iterations": d.Iterations(), "report_eta_ms": d.reportEtaP90(), "round_token_supported": true})
+}
+
+func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Request) {
+	if !d.requireManagedKey(w, r) {
+		return
+	}
+	var req struct {
+		Container string `json:"container"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Container) == "" {
+		http.Error(w, `invalid body: {"container":"name"}`, http.StatusBadRequest)
+		return
+	}
+	req.Container = strings.TrimSpace(req.Container)
+	caps, err := d.containerMgr.EnsureContainer(r.Context(), req.Container)
+	if err != nil {
+		d.containersMu.Lock()
+		d.containers[req.Container] = caps
+		d.containersMu.Unlock()
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	port, err := d.containerMgr.EnsureDynolog(r.Context(), req.Container)
+	if err != nil {
+		d.containersMu.Lock()
+		d.containers[req.Container] = caps
+		d.containersMu.Unlock()
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	caps.DynologPort = port
+	d.containersMu.Lock()
+	d.containers[req.Container] = caps
+	d.containersMu.Unlock()
+	writeJSON(w, map[string]any{"status": "ready", "capabilities": caps})
+}
+
+func (d *Daemon) handleDaemonContainers(w http.ResponseWriter, r *http.Request) {
+	d.containersMu.Lock()
+	out := make([]ContainerCapabilities, 0, len(d.containers))
+	for _, caps := range d.containers {
+		out = append(out, caps)
+	}
+	d.containersMu.Unlock()
+	writeJSON(w, map[string]any{"containers": out})
 }
 
 // requireManagedKey gates a control endpoint: when NOT managed it passes
