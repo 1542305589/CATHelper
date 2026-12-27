@@ -19,15 +19,16 @@ import (
 // Center is the center-node service: business CRUD + persistence, plus (in
 // later stages) daemon matching, health probing, and merged detection.
 type Center struct {
-	cfg      Config
-	mu       sync.Mutex
-	detectMu sync.Mutex           // serializes detection (process-wide config globals)
-	biz      map[string]*Business // name → business (persisted)
-	nodes    map[string]*Daemon   // node addr "ip:port" → persistent node daemon
-	metrics  *metricsStore        // vllm TTFT/TPOT time series (in-memory)
-	kpi      *kpiStore            // KPI time series + card allowlists (SQLite)
-	kpiDet   *kpiDetector         // KPI time/space detector (10s loop)
-	logf     func(format string, args ...any)
+	cfg            Config
+	mu             sync.Mutex
+	detectMu       sync.Mutex           // serializes detection (process-wide config globals)
+	biz            map[string]*Business // name → business (persisted)
+	nodes          map[string]*Daemon   // node addr "ip:port" → persistent node daemon
+	profilerRounds map[string]*ProfilerRound
+	metrics        *metricsStore // vllm TTFT/TPOT time series (in-memory)
+	kpi            *kpiStore     // KPI time series + card allowlists (SQLite)
+	kpiDet         *kpiDetector  // KPI time/space detector (10s loop)
+	logf           func(format string, args ...any)
 }
 
 // New creates a Center, loading persisted state from cfg.DataDir.
@@ -45,11 +46,12 @@ func New(cfg Config) *Center {
 		cfg.KPIDetectInterval = 10 * time.Second
 	}
 	c := &Center{
-		cfg:     cfg,
-		biz:     make(map[string]*Business),
-		nodes:   make(map[string]*Daemon),
-		metrics: newMetricsStore(),
-		logf:    func(format string, args ...any) { fmt.Fprintf(os.Stderr, "[CENTER] "+format+"\n", args...) },
+		cfg:            cfg,
+		biz:            make(map[string]*Business),
+		nodes:          make(map[string]*Daemon),
+		profilerRounds: make(map[string]*ProfilerRound),
+		metrics:        newMetricsStore(),
+		logf:           func(format string, args ...any) { fmt.Fprintf(os.Stderr, "[CENTER] "+format+"\n", args...) },
 	}
 	// Ensure the data dir exists at startup (created lazily if absent), so a
 	// fresh --center-data-dir is ready before the first CRUD / result write.

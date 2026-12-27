@@ -35,6 +35,8 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("POST /center/business/{name}/daemon/match", c.handleMatchDaemon)
 	mux.HandleFunc("POST /center/business/{name}/daemon/unmatch", c.handleUnmatchDaemon)
 	mux.HandleFunc("POST /center/op_metric/{business}/{daemon}", c.handleOpMetric)
+	mux.HandleFunc("POST /center/profiler/upload/{business}/{node}/{container}/{round}", c.handleProfilerUpload)
+	mux.HandleFunc("POST /center/profiler/report/{business}/{node}/{container}/{round}", c.handleProfilerReport)
 	mux.HandleFunc("POST /center/kpi/{business}/{daemon}", c.handleKPIIngest)
 	mux.HandleFunc("GET /center/business/{name}/kpi/devices", c.handleBusinessKPIDevices)
 	mux.HandleFunc("GET /center/business/{name}/console/kpi", c.handleBusinessConsoleKPI)

@@ -388,6 +388,13 @@ func (c *Center) triggerBusinessMode(b *Business, reschedule bool, reason string
 	triggerAt := time.Now()
 
 	c.mu.Lock()
+	if len(b.Targets) > 0 && len(b.Daemons) == 0 {
+		c.mu.Unlock()
+		return c.triggerTargetBusinessMode(b, reschedule, reason, triggerAt)
+	}
+	c.mu.Unlock()
+
+	c.mu.Lock()
 	if b.triggering {
 		b.pendingRound = true
 		b.pendingReason = mergeTriggerReason(b.pendingReason, reason)
