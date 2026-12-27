@@ -62,17 +62,30 @@
 
 <div class="wrap">
   <div class="card">
+    <h2>节点守护进程（一个节点一个）</h2>
+    <div class="body">
+      <div class="row">
+        <input id="nodeIp" placeholder="节点 IP">
+        <input id="nodePort" type="number" placeholder="端口" style="width:100px">
+        <button class="primary" onclick="addNode()">添加节点</button>
+      </div>
+      <div id="nodeList" class="mt"></div>
+      <div class="muted mt">守护进程部署在宿主机，添加业务时通过「节点@容器名」绑定目标容器。</div>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>添加业务</h2>
     <div class="body">
       <div class="row">
         <input id="bizName" placeholder="业务名称">
         <input id="bizInterval" type="number" min="60" placeholder="Profiler 周期(秒)" style="width:150px">
         <input id="bizKPIInterval" type="number" min="5" max="86400" value="60" placeholder="KPI 检测周期(秒)" style="width:170px">
-        <input id="bizDaemons" placeholder="守护进程 ip:port（逗号分隔多个）" style="width:360px">
+        <input id="bizTargets" placeholder="节点@容器名，如 192.168.1.10:8080@worker-a（逗号分隔）" style="width:460px">
         <button class="primary" onclick="addBusiness()">添加</button>
       </div>
       <div class="muted mt">KPI 检测周期默认 60s；某设备某指标需连续达到配置的异常次数（默认 5 次 active 检测异常）才写入报告并触发 profiler。</div>
-      <div class="muted mt">守护进程格式：192.168.1.10:8080,192.168.1.11:8080</div>
+      <div class="muted mt">目标格式：ip:port@container，可逗号分隔多个；也兼容旧的 ip:port 守护进程模式。</div>
     </div>
   </div>
 
@@ -178,6 +191,7 @@ function render(list) {
           <thead><tr><th>守护进程</th><th>状态</th><th>等待完成采集时间</th><th>操作</th></tr></thead>
           <tbody>${b.daemons.map(d => daemonRow(b.name, d)).join('')}</tbody>
         </table>
+        ${(b.targets || []).length ? `<div class="mt"><b>业务目标</b> ${b.targets.map(t => `<span class="tag">${escAttr(t.node_addr)}@${escAttr(t.container)}</span>`).join(' ')}</div>` : ''}
         <div class="row mt">
           <input id="dip-${escAttr(b.name)}" placeholder="ip" value="${escAttr(inputVals['dip-' + b.name] ?? '')}">
           <input id="dport-${escAttr(b.name)}" type="number" placeholder="port" style="width:90px" value="${escAttr(inputVals['dport-' + b.name] ?? '')}">
@@ -211,22 +225,82 @@ async function addBusiness() {
   const interval = parseInt($('bizInterval').value, 10) || 0;
   const kpiInterval = parseInt($('bizKPIInterval').value, 10);
   if (!kpiInterval || kpiInterval < 5 || kpiInterval > 86400) return toast('KPI 检测周期需在 [5, 86400] 秒之间', false);
-  const daemons = ($('bizDaemons').value || '').split(',').map(s => s.trim()).filter(Boolean).map(s => {
-    const [ip, port] = s.split(':');
-    return { ip, port: parseInt(port, 10) };
-  });
+  const rawTargets = ($('bizTargets').value || '').split(',').map(s => s.trim()).filter(Boolean);
+  const targets = [];
+  const daemons = [];
+  for (const s of rawTargets) {
+    if (s.includes('@')) {
+      const idx = s.lastIndexOf('@');
+      const node_addr = s.slice(0, idx).trim();
+      const container = s.slice(idx + 1).trim();
+      if (!node_addr || !container) return toast('目标格式应为 ip:port@container', false);
+      targets.push({ node_addr, container });
+    } else {
+      const [ip, port] = s.split(':');
+      daemons.push({ ip, port: parseInt(port, 10) });
+    }
+  }
+  if (targets.length && daemons.length) return toast('不能混用节点目标与旧守护进程格式', false);
   if (!name) return toast('请填写业务名称', false);
   try {
-    await post('/center/business', {
-      name, interval_sec: interval,
-      kpi_interval_sec: kpiInterval,
-      daemons,
-    });
+    const payload = { name, interval_sec: interval, kpi_interval_sec: kpiInterval };
+    if (targets.length) payload.targets = targets;
+    if (daemons.length) payload.daemons = daemons;
+    await post('/center/business', payload);
     toast('已添加业务 ' + name, true);
-    $('bizName').value = ''; $('bizDaemons').value = '';
+    $('bizName').value = ''; $('bizTargets').value = '';
     refresh();
     openKPIFilter(name);
   } catch(e) { toast('添加失败：' + e.message, false); }
+}
+
+async function addNode() {
+  const ip = $('nodeIp').value.trim();
+  const port = parseInt($('nodePort').value, 10);
+  if (!ip || !port) return toast('请填写节点 IP 和端口', false);
+  try {
+    await post('/center/nodes', { ip, port });
+    toast('已添加节点', true);
+    $('nodeIp').value = ''; $('nodePort').value = '';
+    refresh();
+  } catch(e) { toast('添加失败：' + e.message, false); }
+}
+
+async function matchNode(ip, port) {
+  try { await post('/center/nodes/match', { ip, port }); toast('已发送匹配', true); refresh(); }
+  catch(e) { toast('匹配失败：' + e.message, false); }
+}
+
+async function unmatchNode(ip, port) {
+  try { await post('/center/nodes/unmatch', { ip, port }); toast('已解除匹配', true); refresh(); }
+  catch(e) { toast('解除失败：' + e.message, false); }
+}
+
+async function removeNode(ip, port) {
+  if (!confirm('删除节点 ' + ip + ':' + port + '？')) return;
+  try { await del('/center/nodes?ip=' + encodeURIComponent(ip) + '&port=' + port); toast('已删除节点', true); refresh(); }
+  catch(e) { toast('删除失败：' + e.message, false); }
+}
+
+function renderNodes(nodes) {
+  const el = $('nodeList');
+  if (!el) return;
+  if (!nodes || !nodes.length) {
+    el.innerHTML = '<div class="muted">暂无节点守护进程</div>';
+    return;
+  }
+  el.innerHTML = `<table>
+    <thead><tr><th>节点</th><th>状态</th><th>等待完成采集时间</th><th>操作</th></tr></thead>
+    <tbody>${nodes.map(n => `<tr>
+      <td>${escAttr(n.ip)}:${n.port}</td>
+      <td><span class="badge ${n.state}">${stateLabel(n.state)}</span></td>
+      <td>${n.collect_wait ? n.collect_wait + 's' : '—'}</td>
+      <td>
+        <button onclick="matchNode('${escJS(n.ip)}',${n.port})">匹配</button>
+        <button onclick="unmatchNode('${escJS(n.ip)}',${n.port})">解除匹配</button>
+        <button class="danger" onclick="removeNode('${escJS(n.ip)}',${n.port})">删除</button>
+      </td>
+    </tr>`).join('')}</tbody></table>`;
 }
 
 async function removeBusiness(name) {
@@ -483,7 +557,11 @@ async function saveManualKPIFilter() {
 
 async function refresh() {
   try {
-    const data = await getJSON('/center/businesses');
+    const [data, nodeData] = await Promise.all([
+      getJSON('/center/businesses'),
+      getJSON('/center/nodes').catch(() => ({ nodes: [] })),
+    ]);
+    renderNodes(nodeData.nodes || []);
     render(data);
   } catch(e) { /* center may be restarting */ }
 }

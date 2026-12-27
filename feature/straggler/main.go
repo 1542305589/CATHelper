@@ -60,6 +60,8 @@ func main() {
 	dumpProfilerData := false
 	profilerDir := ""
 	kpiDir := ""
+	stateDir := ""
+	installCacheDir := ""
 
 	// Center-mode flags.
 	centerMode := false
@@ -125,6 +127,10 @@ func main() {
 			}
 		case "--profiler-dir":
 			profilerDir = val
+		case "--state-dir":
+			stateDir = val
+		case "--install-cache-dir":
+			installCacheDir = val
 		case "--kpi-dir":
 			kpiDir = val
 		case "--center-port":
@@ -200,28 +206,19 @@ func main() {
 			os.Exit(1)
 		}
 		if profilerDir == "" {
-			fmt.Fprintf(os.Stderr, "Usage: slowNodeDetection --daemon --profiler-dir=/dir [--kpi-dir=/dir] [--daemon-port=8080] [--interval=600] [--collect-wait=60] [--profiler-iterations=3] [--dump-profiler-data]\n")
-			fmt.Fprintf(os.Stderr, "ERROR: --daemon requires --profiler-dir (--kpi-dir is optional; it only ships raw KPI samples to the center)\n")
-			os.Exit(1)
+			profilerDir = os.TempDir()
 		}
 
-		// dyno/dynolog are installed system-wide by build.sh (a .deb installed
-		// via the host package manager); resolve them from PATH instead of
-		// embedding them in the binary.
-		dynoBin, err := exec.LookPath("dyno")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ERROR: dyno not found in PATH (run build.sh to install it)\n")
-			os.Exit(1)
-		}
-		dynologBin, err := exec.LookPath("dynolog")
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "ERROR: dynolog not found in PATH (run build.sh to install it)\n")
-			os.Exit(1)
-		}
+		// Host daemon mode may only use container-local dyno/dynolog via docker
+		// exec; legacy local daemon mode still resolves host binaries if present.
+		dynoBin, _ := exec.LookPath("dyno")
+		dynologBin, _ := exec.LookPath("dynolog")
 
 		cfg := daemon.DefaultConfig()
 		cfg.ProfilerDir = profilerDir
 		cfg.KpiDir = kpiDir
+		cfg.StateDir = stateDir
+		cfg.InstallCacheDir = installCacheDir
 		cfg.Port = daemonPort
 		cfg.Interval = time.Duration(intervalSec) * time.Second
 		cfg.CollectWait = time.Duration(collectWait) * time.Second
@@ -234,11 +231,7 @@ func main() {
 
 		d := daemon.New(cfg, detectFromParsedData)
 
-		if kpiDir != "" {
-			fmt.Fprintf(os.Stderr, "[SLOWNODE ALGO] === Daemon Mode (profiler=%s, kpi shipping=%s) ===\n", profilerDir, kpiDir)
-		} else {
-			fmt.Fprintf(os.Stderr, "[SLOWNODE ALGO] === Daemon Mode (profiler=%s, KPI shipping disabled) ===\n", profilerDir)
-		}
+		fmt.Fprintf(os.Stderr, "[SLOWNODE ALGO] === Host Daemon Mode (temp=%s, state=%s, install_cache=%s) ===\n", profilerDir, stateDir, installCacheDir)
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if err := d.Run(ctx); err != nil {
