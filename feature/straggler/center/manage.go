@@ -55,6 +55,9 @@ func (c *Center) heartbeatLoop() {
 				probes = append(probes, daemonProbe{b: b, d: d, key: d.Key})
 			}
 		}
+		for _, d := range c.nodes {
+			probes = append(probes, daemonProbe{d: d, key: d.Key})
+		}
 		c.mu.Unlock()
 
 		sem := make(chan struct{}, probeConcurrency)
@@ -82,6 +85,12 @@ func (c *Center) heartbeatLoop() {
 		rematch := make([]daemonProbe, 0)
 		for i := range probes {
 			p := &probes[i]
+			if p.b == nil {
+				if c.applyNodeProbeLocked(*p) {
+					rematch = append(rematch, *p)
+				}
+				continue
+			}
 			if !c.daemonPresentLocked(p.b, p.d) || p.key != p.d.Key {
 				continue
 			}
@@ -91,7 +100,11 @@ func (c *Center) heartbeatLoop() {
 		}
 		c.mu.Unlock()
 		for _, p := range rematch {
-			go c.tryMatch(p.b, p.d)
+			if p.b == nil {
+				go c.tryMatchNode(p.d)
+			} else {
+				go c.tryMatch(p.b, p.d)
+			}
 		}
 	}
 }

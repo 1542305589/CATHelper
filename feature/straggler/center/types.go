@@ -46,6 +46,13 @@ func (d *Daemon) Addr() string { return fmt.Sprintf("%s:%d", d.IP, d.Port) }
 // BaseURL returns "http://ip:port".
 func (d *Daemon) BaseURL() string { return fmt.Sprintf("http://%s:%d", d.IP, d.Port) }
 
+// BusinessTarget binds a business to one container on a host node daemon.
+type BusinessTarget struct {
+	NodeAddr  string `json:"node_addr"`
+	Container string `json:"container"`
+	KPIDir    string `json:"kpi_dir,omitempty"`
+}
+
 // Business is one managed training task covering 1..N daemons (globally unique
 // ranks across them). Paused / cycle counters / schedule deadlines are persisted
 // so a center restart resumes the same cadence instead of re-anchoring to now.
@@ -53,6 +60,7 @@ type Business struct {
 	Name                   string            `json:"name"`
 	IntervalSec            int64             `json:"interval_sec"`
 	Daemons                []*Daemon         `json:"daemons"`
+	Targets                []BusinessTarget  `json:"targets,omitempty"`
 	Paused                 bool              `json:"paused,omitempty"`
 	CyclesTotal            int               `json:"cycles_total"`
 	CyclesFailed           int               `json:"cycles_failed"`
@@ -284,4 +292,5 @@ func DefaultConfig() Config {
 // persistedState is what survives a restart (including match keys).
 type persistedState struct {
 	Businesses []*Business `json:"businesses"`
+	Nodes      []*Daemon   `json:"nodes,omitempty"`
 }

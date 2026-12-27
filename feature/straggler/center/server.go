@@ -23,6 +23,11 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("GET /{$}", c.handleConsole)
 	mux.HandleFunc("GET /center/healthz", c.handleHealthz)
 	mux.HandleFunc("GET /center/businesses", c.handleListBusinesses)
+	mux.HandleFunc("GET /center/nodes", c.handleListNodes)
+	mux.HandleFunc("POST /center/nodes", c.handleAddNode)
+	mux.HandleFunc("DELETE /center/nodes", c.handleRemoveNode)
+	mux.HandleFunc("POST /center/nodes/match", c.handleMatchNode)
+	mux.HandleFunc("POST /center/nodes/unmatch", c.handleUnmatchNode)
 	mux.HandleFunc("POST /center/business", c.handleAddBusiness)
 	mux.HandleFunc("DELETE /center/business/{name}", c.handleRemoveBusiness)
 	mux.HandleFunc("POST /center/business/{name}/daemon", c.handleAddDaemon)
@@ -112,6 +117,7 @@ type businessStatus struct {
 	Thresholds             config.Thresholds `json:"thresholds"`             // merged-detection thresholds
 	DefaultThresholds      config.Thresholds `json:"default_thresholds"`     // factory defaults, for "restore defaults"
 	Daemons                []daemonStatus    `json:"daemons"`
+	Targets                []BusinessTarget  `json:"targets,omitempty"`
 }
 
 func daemonState(d *Daemon) string {
@@ -177,6 +183,7 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 		Thresholds:             b.Thresholds,
 		DefaultThresholds:      config.DefaultThresholds(),
 		Daemons:                make([]daemonStatus, 0, len(b.Daemons)),
+		Targets:                append([]BusinessTarget(nil), b.Targets...),
 	}
 	if !b.NextTrigger.IsZero() {
 		bs.NextTrigger = b.NextTrigger.Format(time.RFC3339)
@@ -195,15 +202,16 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 
 func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name                   string    `json:"name"`
-		IntervalSec            int64     `json:"interval_sec"`
-		KPIDetectIntervalSec   int64     `json:"kpi_interval_sec"`
-		DetectIntervalSec      int64     `json:"detect_interval_sec"`
-		KPIDetectAliasSec      int64     `json:"kpi_detect_interval_sec"`
-		KPIReportIntervalSec   int64     `json:"kpi_report_interval_sec"`
-		ReportIntervalSec      int64     `json:"report_interval_sec"`
-		KPIAnomalyPersistCount int       `json:"kpi_anomaly_persist_count"`
-		Daemons                []*Daemon `json:"daemons"`
+		Name                   string           `json:"name"`
+		IntervalSec            int64            `json:"interval_sec"`
+		KPIDetectIntervalSec   int64            `json:"kpi_interval_sec"`
+		DetectIntervalSec      int64            `json:"detect_interval_sec"`
+		KPIDetectAliasSec      int64            `json:"kpi_detect_interval_sec"`
+		KPIReportIntervalSec   int64            `json:"kpi_report_interval_sec"`
+		ReportIntervalSec      int64            `json:"report_interval_sec"`
+		KPIAnomalyPersistCount int              `json:"kpi_anomaly_persist_count"`
+		Daemons                []*Daemon        `json:"daemons"`
+		Targets                []BusinessTarget `json:"targets"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 		http.Error(w, `invalid body: {"name","interval_sec","kpi_interval_sec","kpi_report_interval_sec","daemons":[{"ip","port"}]}`, http.StatusBadRequest)
@@ -245,6 +253,37 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "business already exists", http.StatusConflict)
 		return
 	}
+	if len(req.Targets) > 0 && len(req.Daemons) > 0 {
+		c.mu.Unlock()
+		http.Error(w, "business cannot mix daemons and targets", http.StatusBadRequest)
+		return
+	}
+	if len(req.Targets) > 0 {
+		seenTargets := make(map[string]bool, len(req.Targets))
+		for i := range req.Targets {
+			t := &req.Targets[i]
+			t.NodeAddr = strings.TrimSpace(t.NodeAddr)
+			t.Container = strings.TrimSpace(t.Container)
+			t.KPIDir = strings.TrimSpace(t.KPIDir)
+			if t.NodeAddr == "" || t.Container == "" {
+				c.mu.Unlock()
+				http.Error(w, "target requires node_addr and container", http.StatusBadRequest)
+				return
+			}
+			if c.nodes[t.NodeAddr] == nil {
+				c.mu.Unlock()
+				http.Error(w, "target node not found: "+t.NodeAddr, http.StatusBadRequest)
+				return
+			}
+			key := t.NodeAddr + "|" + t.Container
+			if seenTargets[key] {
+				c.mu.Unlock()
+				http.Error(w, "duplicate target: "+key, http.StatusConflict)
+				return
+			}
+			seenTargets[key] = true
+		}
+	}
 	seenDaemons := make(map[string]bool, len(req.Daemons))
 	for _, d := range req.Daemons {
 		if d == nil {
@@ -268,9 +307,9 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		KPIDetectIntervalSec:   req.KPIDetectIntervalSec,
 		KPIReportIntervalSec:   req.KPIDetectIntervalSec, // deprecated compatibility mirror
 		KPIAnomalyPersistCount: req.KPIAnomalyPersistCount,
-		Iterations:             defaultBusinessIterations, Daemons: req.Daemons,
+		Iterations:             defaultBusinessIterations, Daemons: req.Daemons, Targets: req.Targets,
 	}
-	if b.Daemons == nil {
+	if len(b.Daemons) == 0 && len(b.Targets) == 0 {
 		b.Daemons = []*Daemon{}
 	}
 	if b.Thresholds == (config.Thresholds{}) {

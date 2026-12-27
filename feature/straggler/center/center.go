@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ type Center struct {
 	mu       sync.Mutex
 	detectMu sync.Mutex           // serializes detection (process-wide config globals)
 	biz      map[string]*Business // name → business (persisted)
+	nodes    map[string]*Daemon   // node addr "ip:port" → persistent node daemon
 	metrics  *metricsStore        // vllm TTFT/TPOT time series (in-memory)
 	kpi      *kpiStore            // KPI time series + card allowlists (SQLite)
 	kpiDet   *kpiDetector         // KPI time/space detector (10s loop)
@@ -45,6 +47,7 @@ func New(cfg Config) *Center {
 	c := &Center{
 		cfg:     cfg,
 		biz:     make(map[string]*Business),
+		nodes:   make(map[string]*Daemon),
 		metrics: newMetricsStore(),
 		logf:    func(format string, args ...any) { fmt.Fprintf(os.Stderr, "[CENTER] "+format+"\n", args...) },
 	}
@@ -115,6 +118,13 @@ func (c *Center) load() {
 	if json.Unmarshal(raw, &st) != nil {
 		return
 	}
+	for _, n := range st.Nodes {
+		if n == nil || strings.TrimSpace(n.IP) == "" || n.Port <= 0 {
+			continue
+		}
+		n.IP = strings.TrimSpace(n.IP)
+		c.nodes[n.Addr()] = n
+	}
 	for _, b := range st.Businesses {
 		if b.Name != "" {
 			if b.KPIDetectIntervalSec <= 0 {
@@ -150,7 +160,12 @@ func (c *Center) load() {
 
 func (c *Center) save() {
 	_ = os.MkdirAll(c.cfg.DataDir, 0o755)
-	st := persistedState{Businesses: c.listLocked()}
+	nodes := make([]*Daemon, 0, len(c.nodes))
+	for _, n := range c.nodes {
+		nodes = append(nodes, n)
+	}
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Addr() < nodes[j].Addr() })
+	st := persistedState{Businesses: c.listLocked(), Nodes: nodes}
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return
