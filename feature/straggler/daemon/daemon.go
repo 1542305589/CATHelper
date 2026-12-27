@@ -55,9 +55,10 @@ type Daemon struct {
 
 	progress *progressLog // live per-cycle stage log shown terminal-style in the console
 
-	containerMgr *ContainerManager
-	containersMu sync.Mutex
-	containers   map[string]ContainerCapabilities
+	containerMgr  *ContainerManager
+	containersMu  sync.Mutex
+	containers    map[string]ContainerCapabilities
+	containerJobs map[string]*containerJob
 
 	// managed (center-node) matching state — in-memory only, never persisted.
 	// A daemon matches at most one center; the center re-generates the key per

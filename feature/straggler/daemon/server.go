@@ -483,9 +483,38 @@ func (d *Daemon) handleDaemonTrigger(w http.ResponseWriter, r *http.Request) {
 		RoundToken       string `json:"round_token"`
 		QueueIfBusy      bool   `json:"queue_if_busy"`
 		ReportTimeoutSec int    `json:"report_timeout_sec"`
+		Business         string `json:"business"`
+		Container        string `json:"container"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `invalid body: {"iterations": 3, "round_token": "..."}`, http.StatusBadRequest)
+		http.Error(w, `invalid body: {"iterations": 3, "round_token": "...", "business": "...", "container": "..."}`, http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Business) != "" || strings.TrimSpace(req.Container) != "" {
+		if !d.requireManagedKey(w, r) {
+			return
+		}
+		d.mu.Lock()
+		paused := d.state == "paused"
+		d.mu.Unlock()
+		if paused {
+			http.Error(w, "daemon is paused", http.StatusConflict)
+			return
+		}
+		status, err := d.triggerContainerCycle(ContainerCycleRequest{
+			Business: req.Business, Container: req.Container, RoundToken: req.RoundToken,
+			Iterations: req.Iterations, QueueIfBusy: req.QueueIfBusy, ReportTimeoutSec: req.ReportTimeoutSec,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		code := http.StatusOK
+		if status == "queued" {
+			code = http.StatusAccepted
+		}
+		w.WriteHeader(code)
+		writeJSON(w, map[string]string{"status": status})
 		return
 	}
 	if err := d.validateIterations(req.Iterations); err != nil {
