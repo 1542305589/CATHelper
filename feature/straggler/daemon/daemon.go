@@ -143,7 +143,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}()
 	d.logf("HTTP server listening on :%d", d.cfg.Port)
 
-	d.ensureDynolog()
 	go d.kpiCacheLoop(ctx)
 	if d.cfg.KpiDir == "" {
 		d.logf("KPI pull aggregation disabled (no --kpi-dir); cycles run profiler-only")
@@ -163,30 +162,17 @@ func (d *Daemon) Run(ctx context.Context) error {
 		warnStaleProfilerDirs(d.cfg.ProfilerDir, d.logf)
 	}
 
-	// First cycle runs after the first interval tick, not immediately at
-	// startup. nextRun is set so /status shows the scheduled first run; use
-	// POST /daemon/trigger for an immediate cycle.
+	// Host daemon mode never self-schedules profiler detection cycles. It only
+	// serves HTTP (KPI aggregation/container management) and resumes the reverse
+	// heartbeat if persistent node match state was loaded from disk.
 	d.mu.Lock()
+	d.nextRun = time.Time{}
 	if d.state == "managed" {
-		// Persistent host-daemon match state loaded from disk: resume reverse
-		// heartbeat without arming the self-run timer.
-		d.nextRun = time.Time{}
-		d.timer = time.NewTimer(time.Hour)
-		d.timer.Stop()
 		d.mu.Unlock()
 		go d.heartbeatLoop()
 	} else {
-		d.nextRun = time.Now().Add(d.interval)
-		d.timer = time.NewTimer(d.interval)
-		// The HTTP server starts before this point, so a Pause could already have
-		// arrived; in that case the timer must not stay armed (Start() re-arms).
-		if d.state == "paused" {
-			d.nextRun = time.Time{}
-			d.timer.Stop()
-		}
 		d.mu.Unlock()
 	}
-	defer d.stopTimer()
 
 	for {
 		select {
@@ -196,21 +182,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 			return d.shutdown(srv)
 		case err := <-srvErr:
 			return err
-		case <-d.timer.C:
-			d.mu.Lock()
-			if d.state == "running" {
-				d.startCycle(d.iterations, "")
-				// Re-anchor both the display and the actual timer to the next
-				// interval. (startCycle already sets nextRun unless a cycle
-				// was in flight and this tick was skipped.)
-				d.nextRun = time.Now().Add(d.interval)
-				d.timer.Reset(d.interval)
-			} else {
-				// Paused: stop the timer so it does not keep ticking through
-				// the pause; Start() re-arms it from now+interval.
-				d.stopTimer()
-			}
-			d.mu.Unlock()
 		}
 	}
 }

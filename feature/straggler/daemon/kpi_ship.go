@@ -2,12 +2,9 @@ package daemon
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,25 +15,15 @@ import (
 const (
 	kpiWatchInterval = 200 * time.Millisecond
 	kpiReadChunk     = 4 << 20 // at most 4 MiB of new lines per tick
-	kpiBatchSize     = 500
-	kpiMaxPending    = 10000
-	kpiPostTimeout   = 10 * time.Second
 	kpiErrLogEvery   = 30 * time.Second
 )
 
-// kpiShipSample is one NPU sample sent to the center. CPU-only JSONL lines are
-// filtered out before this struct is built.
+// kpiShipSample is one NPU sample read from the local KPI JSONL. CPU-only JSONL
+// lines are filtered out before this struct is built.
 type kpiShipSample struct {
 	Ts       int64                          `json:"ts"`
 	Vals     map[string]map[string]float64  `json:"vals,omitempty"`
 	PythonGC map[string]kpiPythonGCSnapshot `json:"python_gc,omitempty"`
-}
-
-// kpiShipReport is the daemon → center POST body.
-type kpiShipReport struct {
-	Node    string          `json:"node"`
-	SentAt  int64           `json:"sent_at,omitempty"`
-	Samples []kpiShipSample `json:"samples"`
 }
 
 // kpiTailer follows the newest straggler_kpi_*.jsonl file by inode+size+offset.
@@ -186,135 +173,4 @@ func readKPILines(path string, offset, size int64) ([]kpiShipSample, int64, erro
 		samples = append(samples, sample)
 	}
 	return samples, offset + int64(lastNL) + 1, nil
-}
-
-// kpiShipper tails the KPI file and posts only NPU samples to the matched
-// center. It is event-driven by file growth; there is no fixed POST period.
-type kpiShipper struct {
-	d         *Daemon
-	tailer    *kpiTailer
-	pending   []kpiShipSample
-	business  string
-	managed   bool
-	lastErr   string
-	lastErrAt time.Time
-}
-
-// kpiShipLoop is the legacy daemon → center raw KPI shipping path. New daemon
-// runs start kpiCacheLoop instead and answer center pull requests through
-// POST /daemon/kpi/aggregate; this function is retained only for compatibility
-// with older tests/tools that exercise the raw shipper directly.
-func (d *Daemon) kpiShipLoop(ctx context.Context) {
-	if d.cfg.KpiDir == "" {
-		return
-	}
-	s := &kpiShipper{
-		d:      d,
-		tailer: &kpiTailer{dir: d.cfg.KpiDir},
-	}
-	d.logf("KPI shipper enabled: dir=%s watch=%s", d.cfg.KpiDir, kpiWatchInterval)
-	ticker := time.NewTicker(kpiWatchInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-		center, key, business, daemon, ok := d.kpiShipTarget()
-		if !ok {
-			// Not matched: advance past new lines but discard them. On match we
-			// start from the current tail instead of uploading a backlog.
-			s.managed = false
-			s.business = ""
-			s.pending = s.pending[:0]
-			if _, err := s.tailer.readNew(); err != nil {
-				s.logErr("%v", err)
-			}
-			continue
-		}
-		if !s.managed {
-			// First tick after matching: drop anything buffered before the match.
-			s.managed = true
-			s.business = business
-			s.pending = s.pending[:0]
-		} else if s.business != business {
-			s.business = business
-			s.pending = s.pending[:0]
-		}
-		samples, err := s.tailer.readNew()
-		if err != nil {
-			s.logErr("%v", err)
-			continue
-		}
-		if len(samples) > 0 {
-			s.pending = append(s.pending, samples...)
-			if len(s.pending) > kpiMaxPending {
-				s.pending = s.pending[len(s.pending)-kpiMaxPending:]
-			}
-		}
-		if len(s.pending) == 0 {
-			continue
-		}
-		n := len(s.pending)
-		if n > kpiBatchSize {
-			n = kpiBatchSize
-		}
-		if err := s.post(center, key, business, daemon, s.pending[:n]); err != nil {
-			s.logErr("%v", err)
-			continue
-		}
-		s.pending = s.pending[n:]
-	}
-}
-
-func (d *Daemon) kpiShipTarget() (center, key, business, daemon string, ok bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.state != "managed" || d.centerAddr == "" || d.matchKey == "" || d.business == "" || d.daemonID == "" {
-		return "", "", "", "", false
-	}
-	return d.centerAddr, d.matchKey, d.business, d.daemonID, true
-}
-
-func (s *kpiShipper) post(center, key, business, daemon string, samples []kpiShipSample) error {
-	node, _ := os.Hostname()
-	payload, err := json.Marshal(kpiShipReport{
-		Node:    node,
-		SentAt:  time.Now().Unix(),
-		Samples: samples,
-	})
-	if err != nil {
-		return fmt.Errorf("marshal report: %w", err)
-	}
-	target := strings.TrimRight(center, "/") + "/center/kpi/" +
-		url.PathEscape(business) + "/" + url.PathEscape(daemon)
-	req, err := http.NewRequest(http.MethodPost, target, bytes.NewReader(payload))
-	if err != nil {
-		return fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Match-Key", key)
-	client := &http.Client{Timeout: kpiPostTimeout}
-	resp, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
-		return fmt.Errorf("center returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	return nil
-}
-
-func (s *kpiShipper) logErr(format string, args ...any) {
-	msg := fmt.Sprintf(format, args...)
-	now := time.Now()
-	if msg == s.lastErr && now.Sub(s.lastErrAt) < kpiErrLogEvery {
-		return
-	}
-	s.lastErr = msg
-	s.lastErrAt = now
-	s.d.logf("KPI ship: %s", msg)
 }

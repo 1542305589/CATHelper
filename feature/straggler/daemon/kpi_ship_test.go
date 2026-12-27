@@ -1,9 +1,6 @@
 package daemon
 
 import (
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -96,38 +93,5 @@ func TestKPITailerSwitchesFileAndHandlesTruncate(t *testing.T) {
 	}
 	if len(samples) != 1 || samples[0].Ts != 3 {
 		t.Fatalf("truncate samples = %+v, want ts=3", samples)
-	}
-}
-
-func TestKPIShipperPostsNPUSamples(t *testing.T) {
-	var gotPath, gotKey string
-	var got kpiShipReport
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotKey = r.Header.Get("X-Match-Key")
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
-			t.Errorf("decode report: %v", err)
-		}
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	d := New(Config{}, nil)
-	s := &kpiShipper{d: d}
-	err := s.post(srv.URL, "secret", "biz", "1.2.3.4:8080", []kpiShipSample{{
-		Ts:   100,
-		Vals: map[string]map[string]float64{"0": {"temp": 49}},
-	}})
-	if err != nil {
-		t.Fatalf("post: %v", err)
-	}
-	if gotPath != "/center/kpi/biz/1.2.3.4:8080" {
-		t.Errorf("path = %q", gotPath)
-	}
-	if gotKey != "secret" {
-		t.Errorf("key = %q", gotKey)
-	}
-	if len(got.Samples) != 1 || got.Samples[0].Ts != 100 || got.Samples[0].Vals["0"]["temp"] != 49 {
-		t.Errorf("report = %+v", got)
 	}
 }
