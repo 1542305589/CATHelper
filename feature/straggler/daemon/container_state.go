@@ -27,38 +27,37 @@ func (d *Daemon) loadManagedContainers() {
 	if err != nil {
 		return
 	}
-	names := make([]string, 0)
-	if json.Unmarshal(raw, &names) != nil {
-		// Accept the temporary {local,center} shape from an earlier build and
-		// collapse it into one unified container list.
-		var st struct {
+	var list []string
+	if json.Unmarshal(raw, &list) != nil {
+		// Accept the short-lived object format as a union so no container is lost.
+		var legacy struct {
 			Local  []string `json:"local"`
 			Center []string `json:"center"`
 		}
-		if json.Unmarshal(raw, &st) != nil {
+		if json.Unmarshal(raw, &legacy) != nil {
 			return
 		}
-		names = append(names, st.Local...)
-		names = append(names, st.Center...)
+		list = append(legacy.Local, legacy.Center...)
 	}
 	d.containersMu.Lock()
 	if d.managedContainers == nil {
 		d.managedContainers = make(map[string]bool)
 	}
-	if d.containers == nil {
-		d.containers = make(map[string]ContainerCapabilities)
-	}
-	for _, name := range names {
-		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		d.managedContainers[name] = true
-		if _, ok := d.containers[name]; !ok {
-			d.containers[name] = ContainerCapabilities{Container: name}
+	for _, name := range list {
+		if name = strings.TrimSpace(name); name != "" {
+			d.managedContainers[name] = true
 		}
 	}
 	d.containersMu.Unlock()
+}
+
+func sortedContainerNames(m map[string]bool) []string {
+	list := make([]string, 0, len(m))
+	for name := range m {
+		list = append(list, name)
+	}
+	sort.Strings(list)
+	return list
 }
 
 func (d *Daemon) saveManagedContainersLocked() {
@@ -69,27 +68,14 @@ func (d *Daemon) saveManagedContainersLocked() {
 	if err := os.MkdirAll(d.cfg.StateDir, 0o755); err != nil {
 		return
 	}
-	list := make([]string, 0, len(d.managedContainers))
-	for name := range d.managedContainers {
-		list = append(list, name)
-	}
-	sort.Strings(list)
-	raw, err := json.MarshalIndent(list, "", "  ")
+	raw, err := json.MarshalIndent(sortedContainerNames(d.managedContainers), "", "  ")
 	if err != nil {
 		return
 	}
 	_ = os.WriteFile(path, raw, 0o600)
 }
 
-// markManagedContainer adds a container to the daemon's single managed list.
-// Containers added manually on the host console and containers synced from
-// center business targets are treated identically.
-func (d *Daemon) markManagedContainer(container string) {
-	container = strings.TrimSpace(container)
-	if container == "" {
-		return
-	}
-	d.containersMu.Lock()
+func (d *Daemon) addManagedContainerLocked(container string) {
 	if d.managedContainers == nil {
 		d.managedContainers = make(map[string]bool)
 	}
@@ -100,29 +86,29 @@ func (d *Daemon) markManagedContainer(container string) {
 	if _, ok := d.containers[container]; !ok {
 		d.containers[container] = ContainerCapabilities{Container: container}
 	}
+}
+
+// markManagedContainer records a container explicitly added on the host
+// console. All containers are equal; nothing distinguishes local from center.
+func (d *Daemon) markManagedContainer(container string) {
+	container = strings.TrimSpace(container)
+	if container == "" {
+		return
+	}
+	d.containersMu.Lock()
+	d.addManagedContainerLocked(container)
 	d.saveManagedContainersLocked()
 	d.containersMu.Unlock()
 }
 
-// mergeManagedContainers adds containers bound by center business targets to
-// the daemon's managed list. It never removes existing containers: the daemon
-// owns the container list and treats all entries the same regardless of origin.
+// mergeManagedContainers adds containers reported by center business targets.
+// It never removes containers already in the host-managed list.
 func (d *Daemon) mergeManagedContainers(containers []string) {
 	d.containersMu.Lock()
-	if d.managedContainers == nil {
-		d.managedContainers = make(map[string]bool)
-	}
-	if d.containers == nil {
-		d.containers = make(map[string]ContainerCapabilities)
-	}
 	for _, name := range containers {
 		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		d.managedContainers[name] = true
-		if _, ok := d.containers[name]; !ok {
-			d.containers[name] = ContainerCapabilities{Container: name}
+		if name != "" {
+			d.addManagedContainerLocked(name)
 		}
 	}
 	d.saveManagedContainersLocked()
@@ -131,12 +117,8 @@ func (d *Daemon) mergeManagedContainers(containers []string) {
 
 func (d *Daemon) probeManagedContainers(ctx context.Context) {
 	d.containersMu.Lock()
-	names := make([]string, 0, len(d.managedContainers))
-	for name := range d.managedContainers {
-		names = append(names, name)
-	}
+	names := sortedContainerNames(d.managedContainers)
 	d.containersMu.Unlock()
-	sort.Strings(names)
 	for _, name := range names {
 		d.ensureManagedContainer(ctx, name)
 	}
@@ -145,11 +127,7 @@ func (d *Daemon) probeManagedContainers(ctx context.Context) {
 func (d *Daemon) containerCapabilitiesSnapshot() []ContainerCapabilities {
 	d.containersMu.Lock()
 	defer d.containersMu.Unlock()
-	names := make([]string, 0, len(d.managedContainers))
-	for name := range d.managedContainers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := sortedContainerNames(d.managedContainers)
 	out := make([]ContainerCapabilities, 0, len(names))
 	for _, name := range names {
 		caps, ok := d.containers[name]

@@ -16,7 +16,7 @@ func managedNames(d *Daemon) map[string]bool {
 	return out
 }
 
-func TestManagedContainersAreUnifiedAndNeverRemovedByCenterSync(t *testing.T) {
+func TestManagedContainersUnionAndRestart(t *testing.T) {
 	dir := t.TempDir()
 	d := New(Config{StateDir: dir}, nil)
 	d.markManagedContainer("manual-a")
@@ -27,12 +27,11 @@ func TestManagedContainersAreUnifiedAndNeverRemovedByCenterSync(t *testing.T) {
 		t.Fatalf("managed containers = %v, want manual-a and center-a", names)
 	}
 
-	// Center sync only adds/ensures containers; it never removes existing ones,
-	// and there is no local/center distinction.
+	// Center sync only adds containers; it never removes existing ones.
 	d.mergeManagedContainers([]string{"center-b"})
 	names = managedNames(d)
 	if !names["manual-a"] || !names["center-a"] || !names["center-b"] {
-		t.Fatalf("managed containers after sync = %v, want all existing + center-b", names)
+		t.Fatalf("managed containers after sync = %v, want all containers preserved", names)
 	}
 
 	d2 := New(Config{StateDir: dir}, nil)
