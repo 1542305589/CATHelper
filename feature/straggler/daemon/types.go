@@ -134,6 +134,8 @@ type statusResponse struct {
 	CenterAddr        string            `json:"center_addr,omitempty"`
 	ProfilerDir       string            `json:"profiler_dir"`
 	KpiDir            string            `json:"kpi_dir"`
+	StateDir          string            `json:"state_dir,omitempty"`
+	InstallCacheDir   string            `json:"install_cache_dir,omitempty"`
 	CyclesTotal       int               `json:"cycles_total"`
 	CyclesFailed      int               `json:"cycles_failed"`
 	LastCycle         *cycleSummary     `json:"last_cycle,omitempty"`

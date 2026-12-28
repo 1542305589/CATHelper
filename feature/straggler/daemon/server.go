@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -109,6 +111,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		CenterAddr:        centerAddr,
 		ProfilerDir:       d.cfg.ProfilerDir,
 		KpiDir:            d.cfg.KpiDir,
+		StateDir:          d.cfg.StateDir,
+		InstallCacheDir:   d.cfg.InstallCacheDir,
 		CyclesTotal:       total,
 		CyclesFailed:      failed,
 		DumpProfilerData:  d.cfg.DumpProfilerData,
@@ -696,11 +700,27 @@ func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Req
 
 func (d *Daemon) handleDaemonContainers(w http.ResponseWriter, r *http.Request) {
 	d.containersMu.Lock()
-	out := make([]ContainerCapabilities, 0, len(d.containers))
-	for _, caps := range d.containers {
-		out = append(out, caps)
+	byName := make(map[string]ContainerCapabilities, len(d.containers))
+	for name, caps := range d.containers {
+		byName[name] = caps
 	}
 	d.containersMu.Unlock()
+	if out, err := exec.Command("docker", "ps", "--format", "{{.Names}}").Output(); err == nil {
+		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+			name := strings.TrimSpace(line)
+			if name == "" {
+				continue
+			}
+			if _, ok := byName[name]; !ok {
+				byName[name] = ContainerCapabilities{Container: name}
+			}
+		}
+	}
+	out := make([]ContainerCapabilities, 0, len(byName))
+	for _, caps := range byName {
+		out = append(out, caps)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Container < out[j].Container })
 	writeJSON(w, map[string]any{"containers": out})
 }
 
