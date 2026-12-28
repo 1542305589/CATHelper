@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -10,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -49,6 +49,7 @@ func (d *Daemon) httpServer() *http.Server {
 	mux.HandleFunc("POST /daemon/match", d.handleDaemonMatch)
 	mux.HandleFunc("POST /daemon/kpi/aggregate", d.handleDaemonKPIAggregate)
 	mux.HandleFunc("POST /daemon/container/install", d.handleDaemonContainerInstall)
+	mux.HandleFunc("POST /daemon/containers/sync", d.handleDaemonContainersSync)
 	mux.HandleFunc("GET /daemon/containers", d.handleDaemonContainers)
 	mux.HandleFunc("POST /daemon/unmatch", d.handleDaemonUnmatch)
 	mux.HandleFunc("GET /daemon/match_status", d.handleDaemonMatchStatus)
@@ -692,35 +693,46 @@ func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Req
 		return
 	}
 	caps.DynologPort = port
+	caps.Checked = true
+	d.markManagedContainer(req.Container)
 	d.containersMu.Lock()
 	d.containers[req.Container] = caps
 	d.containersMu.Unlock()
 	writeJSON(w, map[string]any{"status": "ready", "capabilities": caps})
 }
 
+func (d *Daemon) handleDaemonContainersSync(w http.ResponseWriter, r *http.Request) {
+	if !d.requireManagedKey(w, r) {
+		return
+	}
+	var req struct {
+		Containers []string `json:"containers"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, `invalid body: {"containers":["name"]}`, http.StatusBadRequest)
+		return
+	}
+	d.replaceManagedContainers(req.Containers)
+	go d.probeManagedContainers(context.Background())
+	writeJSON(w, map[string]any{"status": "ok", "containers": len(req.Containers)})
+}
+
 func (d *Daemon) handleDaemonContainers(w http.ResponseWriter, r *http.Request) {
 	d.containersMu.Lock()
-	byName := make(map[string]ContainerCapabilities, len(d.containers))
-	for name, caps := range d.containers {
-		byName[name] = caps
+	names := make([]string, 0, len(d.managedContainers))
+	for name := range d.managedContainers {
+		names = append(names, name)
 	}
-	d.containersMu.Unlock()
-	if out, err := exec.Command("docker", "ps", "--format", "{{.Names}}").Output(); err == nil {
-		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-			name := strings.TrimSpace(line)
-			if name == "" {
-				continue
-			}
-			if _, ok := byName[name]; !ok {
-				byName[name] = ContainerCapabilities{Container: name}
-			}
+	sort.Strings(names)
+	out := make([]ContainerCapabilities, 0, len(names))
+	for _, name := range names {
+		caps, ok := d.containers[name]
+		if !ok {
+			caps = ContainerCapabilities{Container: name}
 		}
-	}
-	out := make([]ContainerCapabilities, 0, len(byName))
-	for _, caps := range byName {
 		out = append(out, caps)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Container < out[j].Container })
+	d.containersMu.Unlock()
 	writeJSON(w, map[string]any{"containers": out})
 }
 

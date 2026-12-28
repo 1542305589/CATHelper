@@ -53,6 +53,7 @@
         <dt>纳管状态</dt><dd id="vManaged">—</dd>
         <dt>中心地址</dt><dd id="vCenter">—</dd>
         <dt>宿主机名</dt><dd id="vHost">—</dd>
+        <dt>受管容器数</dt><dd id="vManagedCount">—</dd>
         <dt>临时目录</dt><dd id="vProfilerDir">—</dd>
         <dt>KPI 目录</dt><dd id="vKpiDir">—</dd>
         <dt>状态目录</dt><dd id="vStateDir">—</dd>
@@ -63,22 +64,22 @@
   </div>
 
   <div class="card">
-    <h2>容器环境管理 <span class="tag">dyno / dynolog / msmonitor</span></h2>
+    <h2>中心已添加的容器 <span class="tag">仅检测/管理中心业务绑定的容器</span></h2>
     <div class="body">
       <div class="row">
-        <input id="containerInput" placeholder="容器名或 ID，如 worker-a" style="width:260px">
+        <input id="containerInput" placeholder="手动指定容器名/ID（可选）" style="width:260px">
         <button class="primary" id="btnInstall">安装环境并启动 dynolog</button>
-        <button id="btnRefresh">刷新容器列表</button>
+        <button id="btnRefresh">重新检测全部受管容器</button>
         <input id="matchKey" type="password" placeholder="已纳管时填 X-Match-Key（可选）" style="width:280px">
       </div>
-      <div class="muted mt">守护进程会通过 docker exec 检查容器内 dyno/dynolog/msmonitor，缺失时从宿主机缓存复制安装包并安装；随后启动容器内 dynolog。</div>
+      <div class="muted mt">容器列表来自中心节点业务绑定；守护进程启动时会自动检测一次环境状态，不会管理未在中心添加过的 Docker 容器。</div>
       <div class="mt" style="overflow:auto;">
         <table>
           <thead><tr><th>容器</th><th>Python</th><th>dyno</th><th>dynolog</th><th>msmonitor</th><th>状态</th><th>Dynolog 端口</th></tr></thead>
           <tbody id="containerBody"></tbody>
         </table>
       </div>
-      <div id="containerEmpty" class="muted mt">暂无容器</div>
+      <div id="containerEmpty" class="muted mt">暂无中心添加的容器</div>
     </div>
   </div>
 
@@ -117,12 +118,13 @@ function renderContainers(list) {
   $('containerBody').innerHTML = rows.map(c => `<tr>
     <td>${esc(c.container)}</td>
     <td>${esc(c.python_version || '—')}</td>
-    <td>${yesNo(c.dyno_ok)}</td>
-    <td>${yesNo(c.dynolog_ok)}</td>
-    <td>${yesNo(c.msmonitor_ok)}</td>
-    <td>${c.ready ? '<span class="badge ready">已就绪</span>' : '<span class="badge pending">待安装/检查</span>'}</td>
+    <td>${c.checked ? yesNo(c.dyno_ok) : '<span class="badge pending">待检查</span>'}</td>
+    <td>${c.checked ? yesNo(c.dynolog_ok) : '<span class="badge pending">待检查</span>'}</td>
+    <td>${c.checked ? yesNo(c.msmonitor_ok) : '<span class="badge pending">待检查</span>'}</td>
+    <td>${!c.checked ? '<span class="badge pending">待检查</span>' : (c.ready ? '<span class="badge ready">已就绪</span>' : '<span class="badge failed">'+(c.error ? esc(c.error) : '环境缺失')+'</span>')}</td>
     <td>${c.dynolog_port || '—'}</td>
   </tr>`).join('');
+  $('vManagedCount').textContent = rows.length;
   const portEl = $('vDynologPort'); if (portEl) { const p = rows.map(c => c.dynolog_port).filter(Boolean); portEl.textContent = p.length ? p.join(', ') : '—'; }
 }
 async function refresh() {
@@ -137,7 +139,15 @@ $('btnInstall').onclick = async () => {
   try { await post('/daemon/container/install', {container}); toast('容器环境已就绪: '+container, true); refresh(); }
   catch(e) { toast('安装失败: '+e.message, false); }
 };
-$('btnRefresh').onclick = () => refresh();
+$('btnRefresh').onclick = async () => {
+  try {
+    const c = await getJSON('/daemon/containers');
+    const list = (c.containers || []).map(x => x.container).filter(Boolean);
+    await post('/daemon/containers/sync', {containers: list});
+    toast('已触发受管容器环境检测', true);
+    setTimeout(refresh, 500);
+  } catch(e) { toast('检测失败: '+e.message, false); }
+};
 $('btnStop').onclick = async () => {
   if (!confirm('关闭守护进程？')) return;
   try { await post('/daemon/stop'); toast('已请求关闭', true); } catch(e) { toast('关闭失败: '+e.message, false); }

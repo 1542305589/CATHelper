@@ -82,7 +82,19 @@ type ContainerCapabilities struct {
 	DynologOK     bool   `json:"dynolog_ok"`
 	MsmonitorOK   bool   `json:"msmonitor_ok"`
 	Ready         bool   `json:"ready"`
+	Checked       bool   `json:"checked"`
+	Error         string `json:"error,omitempty"`
 	DynologPort   int    `json:"dynolog_port,omitempty"`
+}
+
+// CheckContainer only probes container tooling without installing anything.
+func (m *ContainerManager) CheckContainer(ctx context.Context, container string) (ContainerCapabilities, error) {
+	caps, err := m.probe(ctx, container)
+	caps.Checked = true
+	if err != nil {
+		caps.Error = err.Error()
+	}
+	return caps, err
 }
 
 // ContainerManager installs/probes container tooling and starts dynolog inside

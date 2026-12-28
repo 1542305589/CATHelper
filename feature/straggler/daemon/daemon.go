@@ -55,10 +55,11 @@ type Daemon struct {
 
 	progress *progressLog // live per-cycle stage log shown terminal-style in the console
 
-	containerMgr  *ContainerManager
-	containersMu  sync.Mutex
-	containers    map[string]ContainerCapabilities
-	containerJobs map[string]*containerJob
+	containerMgr      *ContainerManager
+	containersMu      sync.Mutex
+	containers        map[string]ContainerCapabilities
+	managedContainers map[string]bool
+	containerJobs     map[string]*containerJob
 
 	// managed (center-node) matching state — in-memory only, never persisted.
 	// A daemon matches at most one center; the center re-generates the key per
@@ -108,20 +109,22 @@ func New(cfg Config, detect DetectFunc) *Daemon {
 		}
 	}
 	d := &Daemon{
-		cfg:        cfg,
-		detect:     detect,
-		st:         newStore(),
-		logf:       func(format string, args ...any) { fmt.Fprintf(os.Stderr, "[DAEMON] "+format+"\n", args...) },
-		state:      "running",
-		interval:   cfg.Interval,
-		iterations: cfg.Iterations,
-		thresholds: cfg.Thresholds,
-		stopCh:     make(chan struct{}),
-		progress:   newProgressLog(),
-		containers: make(map[string]ContainerCapabilities),
+		cfg:               cfg,
+		detect:            detect,
+		st:                newStore(),
+		logf:              func(format string, args ...any) { fmt.Fprintf(os.Stderr, "[DAEMON] "+format+"\n", args...) },
+		state:             "running",
+		interval:          cfg.Interval,
+		iterations:        cfg.Iterations,
+		thresholds:        cfg.Thresholds,
+		stopCh:            make(chan struct{}),
+		progress:          newProgressLog(),
+		containers:        make(map[string]ContainerCapabilities),
+		managedContainers: make(map[string]bool),
 	}
 	d.containerMgr = NewContainerManager(DockerRuntime{}, cfg.InstallCacheDir, d.logf)
 	d.loadNodeState()
+	d.loadManagedContainers()
 	return d
 }
 
@@ -144,6 +147,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.logf("HTTP server listening on :%d", d.cfg.Port)
 
 	go d.kpiCacheLoop(ctx)
+	go d.probeManagedContainers(ctx)
 	if d.cfg.KpiDir == "" {
 		d.logf("KPI pull aggregation disabled (no --kpi-dir); cycles run profiler-only")
 	} else {

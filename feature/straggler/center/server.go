@@ -323,12 +323,21 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 	c.biz[req.Name] = b
 	c.save()
 	view := c.businessStatusOfLocked(b)
+	var targetNodes []*Daemon
+	for _, t := range b.Targets {
+		if d := c.nodes[t.NodeAddr]; d != nil {
+			targetNodes = append(targetNodes, d)
+		}
+	}
 	c.mu.Unlock()
 
 	// Attempt to match the newly added daemons (async; the probe loop will
 	// classify any that fail as unmatched/other).
 	for _, d := range b.Daemons {
 		go c.tryMatch(b, d)
+	}
+	for _, d := range targetNodes {
+		go c.syncNodeContainers(d)
 	}
 	writeJSON(w, view)
 }

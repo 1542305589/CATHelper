@@ -160,6 +160,37 @@ func (c *Center) handleUnmatchNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"status": "unmatched"})
 }
 
+func (c *Center) targetContainersForNode(nodeAddr string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	seen := make(map[string]bool)
+	for _, b := range c.biz {
+		for _, t := range b.Targets {
+			if t.NodeAddr == nodeAddr && t.Container != "" {
+				seen[t.Container] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// syncNodeContainers tells a node daemon exactly which containers are bound by
+// center businesses; the daemon persists and auto-probes only those containers.
+func (c *Center) syncNodeContainers(d *Daemon) {
+	if d == nil {
+		return
+	}
+	containers := c.targetContainersForNode(d.Addr())
+	if _, err := doJSON(http.MethodPost, d.BaseURL()+"/daemon/containers/sync", map[string]any{"containers": containers}, d.Key); err != nil {
+		c.logf("node %s sync containers: %v", d.Addr(), err)
+	}
+}
+
 func (c *Center) tryMatchNode(d *Daemon) {
 	c.mu.Lock()
 	c.ensureNodesLocked()
@@ -181,14 +212,15 @@ func (c *Center) tryMatchNode(d *Daemon) {
 	resp, err := doJSON(http.MethodPost, d.BaseURL()+"/daemon/match", body, "")
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.ensureNodesLocked()
 	if c.nodes[d.Addr()] != d || d.Key != key {
+		c.mu.Unlock()
 		return
 	}
 	if err != nil {
 		d.Key = ""
 		c.save()
+		c.mu.Unlock()
 		c.logf("node %s match: %v", d.Addr(), err)
 		return
 	}
@@ -204,6 +236,8 @@ func (c *Center) tryMatchNode(d *Daemon) {
 	d.matchState = "healthy"
 	d.healthy = true
 	d.failCount = 0
+	c.mu.Unlock()
+	go c.syncNodeContainers(d)
 }
 
 func (c *Center) applyNodeProbeLocked(p daemonProbe) bool {
