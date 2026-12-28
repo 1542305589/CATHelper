@@ -142,6 +142,42 @@ func (d *Daemon) containerCapabilitiesSnapshot() []ContainerCapabilities {
 	return out
 }
 
+func (d *Daemon) refreshContainerStates(parent context.Context) {
+	if d.containerMgr == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	d.containersMu.Lock()
+	names := sortedContainerNames(d.managedContainers)
+	d.containersMu.Unlock()
+	for _, name := range names {
+		state, err := d.containerMgr.runtime.InspectState(ctx, name)
+		if err != nil || state == "" {
+			state = "not_found"
+		}
+		d.containersMu.Lock()
+		caps, ok := d.containers[name]
+		if !ok {
+			caps = ContainerCapabilities{Container: name}
+		}
+		caps.Container = name
+		caps.ContainerStatus = state
+		if state != "running" {
+			caps.Checked = false
+			caps.Ready = false
+			caps.Error = ""
+			caps.PythonVersion = ""
+			caps.DynoOK = false
+			caps.DynologOK = false
+			caps.MsmonitorOK = false
+			caps.DynologPort = 0
+		}
+		d.containers[name] = caps
+		d.containersMu.Unlock()
+	}
+}
+
 // ensureManagedContainer checks a managed container and, when environment
 // tooling is missing, installs dyno/dynolog/msmonitor and starts dynolog.
 func (d *Daemon) ensureManagedContainer(parent context.Context, container string) {
@@ -170,10 +206,21 @@ func (d *Daemon) ensureManagedContainer(parent context.Context, container string
 			err = fmt.Errorf("dynolog is not ready")
 		}
 	}
-	caps.Checked = true
-	if err != nil {
+	if err != nil && caps.ContainerStatus != "" && caps.ContainerStatus != "running" {
+		caps.Checked = false
 		caps.Ready = false
-		caps.Error = err.Error()
+		caps.Error = ""
+		caps.PythonVersion = ""
+		caps.DynoOK = false
+		caps.DynologOK = false
+		caps.MsmonitorOK = false
+		caps.DynologPort = 0
+	} else {
+		caps.Checked = true
+		if err != nil {
+			caps.Ready = false
+			caps.Error = err.Error()
+		}
 	}
 	d.containersMu.Lock()
 	if d.managedContainers[container] {

@@ -21,6 +21,7 @@ type fakeContainerRuntime struct {
 	installFail        bool
 	dynologRunning     bool
 	startStaysDown     bool
+	containerState     string
 	psOutput           string
 	execs              []string
 	copiedTo           []string
@@ -91,6 +92,13 @@ func (f *fakeContainerRuntime) Exec(_ context.Context, _ string, args ...string)
 	default:
 		return nil, errors.New("unexpected exec: " + joined)
 	}
+}
+
+func (f *fakeContainerRuntime) InspectState(context.Context, string) (string, error) {
+	if f.containerState != "" {
+		return f.containerState, nil
+	}
+	return "running", nil
 }
 
 func (f *fakeContainerRuntime) CopyFrom(context.Context, string, string, string) error { return nil }
@@ -177,6 +185,18 @@ func TestDockerExecArgsInheritProxyEnv(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("docker exec args missing %q: %v", want, args)
 		}
+	}
+}
+
+func TestContainerManagerStoppedContainerSkipsEnvProbe(t *testing.T) {
+	rt := &fakeContainerRuntime{containerState: "exited", dynoInstalled: true, dynologInstalled: true, msmonitorInstalled: true}
+	m := NewContainerManager(rt, t.TempDir(), nil)
+	caps, err := m.EnsureContainer(context.Background(), "worker-a")
+	if err == nil {
+		t.Fatal("stopped container should not be probed/installed")
+	}
+	if caps.ContainerStatus != "exited" || len(rt.execs) != 0 {
+		t.Fatalf("caps=%+v execs=%v, want exited state and no docker exec", caps, rt.execs)
 	}
 }
 

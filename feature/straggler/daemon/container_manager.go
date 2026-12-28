@@ -28,6 +28,7 @@ var dynologPortPattern = regexp.MustCompile(`(?:^|\s)(?:-port|--port)[= ](\d+)`)
 // ContainerRuntime abstracts docker exec/cp so tests can use an in-memory fake.
 type ContainerRuntime interface {
 	Exec(ctx context.Context, container string, args ...string) ([]byte, error)
+	InspectState(ctx context.Context, container string) (string, error)
 	CopyFrom(ctx context.Context, container, src, dst string) error
 	CopyTo(ctx context.Context, src, container, dst string) error
 	StartDetached(ctx context.Context, container string, args ...string) error
@@ -77,6 +78,17 @@ func (r DockerRuntime) Exec(ctx context.Context, container string, args ...strin
 	return out, nil
 }
 
+// InspectState returns the container's Docker lifecycle state (running, exited,
+// created, paused, ...). Docker exec cannot inspect a stopped container, so
+// callers check this before probing/installing the in-container environment.
+func (r DockerRuntime) InspectState(ctx context.Context, container string) (string, error) {
+	out, err := exec.CommandContext(ctx, r.dockerBin(), "inspect", "--format", "{{.State.Status}}", container).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("docker inspect %s: %w (%s)", container, err, strings.TrimSpace(string(out)))
+	}
+	return strings.ToLower(strings.TrimSpace(string(out))), nil
+}
+
 func (r DockerRuntime) CopyFrom(ctx context.Context, container, src, dst string) error {
 	out, err := exec.CommandContext(ctx, r.dockerBin(), "cp", container+":"+src, dst).CombinedOutput()
 	if err != nil {
@@ -106,15 +118,16 @@ func (r DockerRuntime) StartDetached(ctx context.Context, container string, args
 }
 
 type ContainerCapabilities struct {
-	Container     string `json:"container"`
-	PythonVersion string `json:"python_version,omitempty"`
-	DynoOK        bool   `json:"dyno_ok"`
-	DynologOK     bool   `json:"dynolog_ok"`
-	MsmonitorOK   bool   `json:"msmonitor_ok"`
-	Ready         bool   `json:"ready"`
-	Checked       bool   `json:"checked"`
-	Error         string `json:"error,omitempty"`
-	DynologPort   int    `json:"dynolog_port,omitempty"`
+	Container       string `json:"container"`
+	ContainerStatus string `json:"container_status,omitempty"` // docker state: running/exited/created/not_found
+	PythonVersion   string `json:"python_version,omitempty"`
+	DynoOK          bool   `json:"dyno_ok"`
+	DynologOK       bool   `json:"dynolog_ok"`
+	MsmonitorOK     bool   `json:"msmonitor_ok"`
+	Ready           bool   `json:"ready"`
+	Checked         bool   `json:"checked"`
+	Error           string `json:"error,omitempty"`
+	DynologPort     int    `json:"dynolog_port,omitempty"`
 }
 
 // CheckContainer only probes container tooling without installing anything.
@@ -168,7 +181,16 @@ func (m *ContainerManager) pythonCommand(ctx context.Context, container string) 
 
 func (m *ContainerManager) probe(ctx context.Context, container string) (ContainerCapabilities, error) {
 	caps := ContainerCapabilities{Container: container}
-	_, err := m.runtime.Exec(ctx, container, "sh", "-c", "command -v dyno >/dev/null 2>&1")
+	state, err := m.runtime.InspectState(ctx, container)
+	if err != nil {
+		caps.ContainerStatus = "not_found"
+		return caps, fmt.Errorf("inspect container %s: %w", container, err)
+	}
+	caps.ContainerStatus = state
+	if state != "running" {
+		return caps, fmt.Errorf("container %s is not running (state=%s)", container, state)
+	}
+	_, err = m.runtime.Exec(ctx, container, "sh", "-c", "command -v dyno >/dev/null 2>&1")
 	caps.DynoOK = err == nil
 	_, err = m.runtime.Exec(ctx, container, "sh", "-c", "command -v dynolog >/dev/null 2>&1")
 	caps.DynologOK = err == nil
@@ -428,6 +450,13 @@ func (m *ContainerManager) allocateContainerDynologPort(ctx context.Context, con
 // already running, verifies the process stays alive, and only then returns the
 // IPC port used by dyno inside the container.
 func (m *ContainerManager) EnsureDynolog(ctx context.Context, container string) (int, error) {
+	state, err := m.runtime.InspectState(ctx, container)
+	if err != nil {
+		return 0, fmt.Errorf("inspect container %s: %w", container, err)
+	}
+	if state != "running" {
+		return 0, fmt.Errorf("container %s is not running (state=%s)", container, state)
+	}
 	if running, actualPort := m.findDynologProcess(ctx, container); running {
 		if actualPort <= 0 {
 			actualPort = m.configuredDynologPort()

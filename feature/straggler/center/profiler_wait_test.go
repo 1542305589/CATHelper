@@ -41,7 +41,7 @@ func TestWaitProfilerTargetRoundPersistsFailureProgress(t *testing.T) {
 			},
 		},
 	}
-	c.waitProfilerTargetRound(b, round, started, 0, 1)
+	c.waitProfilerTargetRound(b, round, started, 0, 1, false)
 
 	rr := serveCenter(c, http.MethodGet, "/center/business/biz/progress?ts="+ts, "", nil)
 	if rr.Code != http.StatusOK {
@@ -66,6 +66,50 @@ func TestWaitProfilerTargetRoundPersistsFailureProgress(t *testing.T) {
 	}
 	if _, err := os.Stat(rawDir); !os.IsNotExist(err) {
 		t.Fatalf("failed round raw upload dir was not removed: %v", err)
+	}
+}
+
+func TestWaitProfilerTargetRoundReschedulesNextTrigger(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reschedule bool
+	}{
+		{name: "manual_or_kpi", reschedule: true},
+		{name: "no_reschedule", reschedule: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New(Config{DataDir: t.TempDir(), Port: 1})
+			t.Cleanup(func() {
+				if c.kpi != nil {
+					_ = c.kpi.Close()
+				}
+			})
+			started := time.Now()
+			oldNext := started.Add(2 * time.Hour)
+			b := &Business{Name: "biz", IntervalSec: 600, NextTrigger: oldNext, progress: newProgressLog()}
+			c.mu.Lock()
+			c.biz["biz"] = b
+			c.mu.Unlock()
+			b.progress.begin(1, started)
+			round := &ProfilerRound{
+				Business: "biz", Token: "r1",
+				Targets: map[string]*ProfilerTargetState{
+					profilerTargetKey("10.0.0.1:15424", "worker-a"): {
+						NodeAddr: "10.0.0.1:15424", Container: "worker-a",
+						Status: "failed", Stage: "collect", Reason: "test_failed", Error: "boom",
+					},
+				},
+			}
+			c.waitProfilerTargetRound(b, round, started, 0, 1, tc.reschedule)
+			if tc.reschedule {
+				want := started.Add(600 * time.Second)
+				if d := b.NextTrigger.Sub(want); d < -2*time.Second || d > 2*time.Second {
+					t.Fatalf("NextTrigger = %s, want %s", b.NextTrigger, want)
+				}
+			} else if !b.NextTrigger.Equal(oldNext) {
+				t.Fatalf("NextTrigger = %s, want unchanged %s", b.NextTrigger, oldNext)
+			}
+		})
 	}
 }
 

@@ -456,7 +456,7 @@ func (c *Center) triggerTargetBusinessMode(b *Business, reschedule bool, reason 
 	for _, job := range jobs {
 		go c.triggerTargetDaemon(b.Name, job.node, job.target, token, iterations, timeoutSec)
 	}
-	go c.waitProfilerTargetRound(b, round, triggerAt, timeoutSec, iterations)
+	go c.waitProfilerTargetRound(b, round, triggerAt, timeoutSec, iterations, reschedule)
 	return false
 }
 

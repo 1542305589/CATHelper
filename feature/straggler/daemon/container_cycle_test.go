@@ -56,6 +56,10 @@ func (f *fakeCycleRuntime) Exec(_ context.Context, container string, args ...str
 	}
 }
 
+func (f *fakeCycleRuntime) InspectState(context.Context, string) (string, error) {
+	return "running", nil
+}
+
 func (f *fakeCycleRuntime) CopyFrom(_ context.Context, _ string, _, dst string) error {
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return err

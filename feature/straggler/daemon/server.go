@@ -672,6 +672,7 @@ func (d *Daemon) handleDaemonUnmatch(w http.ResponseWriter, r *http.Request) {
 // also confirms the caller is the matched center; a wrong key on a managed
 // daemon signals "matched to another center".
 func (d *Daemon) handleDaemonMatchStatus(w http.ResponseWriter, r *http.Request) {
+	d.refreshContainerStates(r.Context())
 	state, center, _ := d.matchState()
 	containers := d.containerCapabilitiesSnapshot()
 	if state != "managed" {
@@ -711,9 +712,20 @@ func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Req
 	caps, err := d.containerMgr.EnsureContainer(r.Context(), req.Container)
 	if err != nil {
 		caps.Container = req.Container
-		caps.Checked = true
-		caps.Ready = false
-		caps.Error = err.Error()
+		if caps.ContainerStatus != "" && caps.ContainerStatus != "running" {
+			caps.Checked = false
+			caps.Ready = false
+			caps.Error = ""
+			caps.PythonVersion = ""
+			caps.DynoOK = false
+			caps.DynologOK = false
+			caps.MsmonitorOK = false
+			caps.DynologPort = 0
+		} else {
+			caps.Checked = true
+			caps.Ready = false
+			caps.Error = err.Error()
+		}
 		d.containersMu.Lock()
 		d.containers[req.Container] = caps
 		d.containersMu.Unlock()
@@ -796,6 +808,7 @@ func (d *Daemon) handleDaemonContainersRefresh(w http.ResponseWriter, r *http.Re
 }
 
 func (d *Daemon) handleDaemonContainers(w http.ResponseWriter, r *http.Request) {
+	d.refreshContainerStates(r.Context())
 	writeJSON(w, map[string]any{"containers": d.containerCapabilitiesSnapshot()})
 }
 

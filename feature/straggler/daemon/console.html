@@ -72,7 +72,7 @@
       </div>
       <div class="mt" style="overflow:auto;">
         <table>
-          <thead><tr><th>容器</th><th>Python</th><th>dyno</th><th>dynolog</th><th>msmonitor</th><th>状态</th><th>容器内 Dynolog 端口</th><th>操作</th></tr></thead>
+          <thead><tr><th>容器</th><th>容器状态</th><th>Python</th><th>dyno</th><th>dynolog</th><th>msmonitor</th><th>状态</th><th>容器内 Dynolog 端口</th><th>操作</th></tr></thead>
           <tbody id="containerBody"></tbody>
         </table>
       </div>
@@ -111,22 +111,33 @@ function renderStatus(s) {
   $('vStateDir').textContent = s.state_dir || '（未配置 --state-dir）';
   $('vInstallCache').textContent = s.install_cache_dir || '（默认 daemon_install_cache）';
 }
+function containerIsUp(c) { return String((c && c.container_status) || '').toLowerCase() === 'running'; }
+function containerStatusText(c) {
+  const s = String((c && c.container_status) || '').toLowerCase();
+  const labels = {running:'Up', exited:'Exited', created:'Created', paused:'Paused', restarting:'Restarting', dead:'Dead', removing:'Removing', not_found:'Not Found'};
+  return labels[s] || (s || '—');
+}
 function renderContainers(list) {
   const rows = list || [];
   $('containerEmpty').style.display = rows.length ? 'none' : '';
-  $('containerBody').innerHTML = rows.map(c => `<tr>
+  $('containerBody').innerHTML = rows.map(c => {
+    const up = containerIsUp(c);
+    const pending = '<span class="badge pending">待检查</span>';
+    return `<tr>
     <td>${esc(c.container)}</td>
-    <td>${esc(c.python_version || '—')}</td>
-    <td>${c.checked ? yesNo(c.dyno_ok) : '<span class="badge pending">待检查</span>'}</td>
-    <td>${c.checked ? yesNo(c.dynolog_ok) : '<span class="badge pending">待检查</span>'}</td>
-    <td>${c.checked ? yesNo(c.msmonitor_ok) : '<span class="badge pending">待检查</span>'}</td>
-    <td>${!c.checked ? '<span class="badge pending">待检查</span>' : (c.ready ? '<span class="badge ready">已就绪</span>' : '<span class="badge failed">'+(c.error ? esc(c.error) : '环境缺失')+'</span>')}</td>
-    <td>${c.dynolog_port || '—'}</td>
+    <td>${esc(containerStatusText(c))}</td>
+    <td>${up ? esc(c.python_version || '—') : '—'}</td>
+    <td>${up ? (c.checked ? yesNo(c.dyno_ok) : pending) : '—'}</td>
+    <td>${up ? (c.checked ? yesNo(c.dynolog_ok) : pending) : '—'}</td>
+    <td>${up ? (c.checked ? yesNo(c.msmonitor_ok) : pending) : '—'}</td>
+    <td>${up ? (!c.checked ? pending : (c.ready ? '<span class="badge ready">已就绪</span>' : '<span class="badge failed">'+(c.error ? esc(c.error) : '环境缺失')+'</span>')) : '—'}</td>
+    <td>${up ? (c.dynolog_port || '—') : '—'}</td>
     <td>
       <button onclick="installContainer('${escJS(c.container)}')">检测并安装环境</button>
       <button onclick="restartDynolog('${escJS(c.container)}')">重启dynolog守护进程</button>
     </td>
-  </tr>`).join('');
+  </tr>`;
+  }).join('');
   $('vManagedCount').textContent = rows.length;
 }
 async function refresh() {

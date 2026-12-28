@@ -34,7 +34,7 @@ func profilerTargetFailureLabel(st *ProfilerTargetState) string {
 	return label + " (" + strings.Join(parts, ", ") + ")"
 }
 
-func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, triggerAt time.Time, timeoutSec, iterations int) {
+func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, triggerAt time.Time, timeoutSec, iterations int, reschedule bool) {
 	prog := b.progress
 	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
 	lastState := make(map[string]string)
@@ -147,7 +147,7 @@ func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, trig
 	} else {
 		b.CyclesTotal++
 	}
-	if b.NextTrigger.IsZero() || b.NextTrigger.Before(now) {
+	if reschedule || b.NextTrigger.IsZero() || b.NextTrigger.Before(now) {
 		b.NextTrigger = triggerAt.Add(c.businessInterval(b))
 	}
 	c.save()

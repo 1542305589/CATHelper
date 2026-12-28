@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -41,8 +42,31 @@ func TestManagedContainersUnionAndRestart(t *testing.T) {
 	}
 }
 
+func TestRefreshContainerStatesClearsStoppedEnvironment(t *testing.T) {
+	d := New(Config{StateDir: t.TempDir()}, nil)
+	d.containerMgr = NewContainerManager(&fakeContainerRuntime{containerState: "exited"}, t.TempDir(), nil)
+	d.markManagedContainer("worker-a")
+	d.containersMu.Lock()
+	d.containers["worker-a"] = ContainerCapabilities{
+		Container: "worker-a", Checked: true, Ready: true, DynoOK: true, DynologOK: true, MsmonitorOK: true,
+		PythonVersion: "3.12", DynologPort: 19001, ContainerStatus: "running",
+	}
+	d.containersMu.Unlock()
+
+	d.refreshContainerStates(context.Background())
+	snap := d.containerCapabilitiesSnapshot()
+	if len(snap) != 1 {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	caps := snap[0]
+	if caps.ContainerStatus != "exited" || caps.Checked || caps.Ready || caps.DynologPort != 0 || caps.PythonVersion != "" || caps.DynoOK {
+		t.Fatalf("stopped container caps = %+v, want exited with cleared environment", caps)
+	}
+}
+
 func TestMatchStatusIncludesContainerReadiness(t *testing.T) {
 	d := New(Config{StateDir: t.TempDir()}, nil)
+	d.containerMgr = NewContainerManager(&fakeContainerRuntime{}, t.TempDir(), nil)
 	d.markManagedContainer("manual-a")
 	d.containersMu.Lock()
 	d.containers["manual-a"] = ContainerCapabilities{
