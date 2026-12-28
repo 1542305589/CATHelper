@@ -58,7 +58,6 @@
         <dt>KPI 目录</dt><dd id="vKpiDir">—</dd>
         <dt>状态目录</dt><dd id="vStateDir">—</dd>
         <dt>安装缓存目录</dt><dd id="vInstallCache">—</dd>
-        <dt>Dynolog IPC 端口</dt><dd id="vDynologPort">—</dd>
       </dl>
     </div>
   </div>
@@ -75,7 +74,7 @@
       <div class="muted mt">容器列表来自中心节点业务绑定；守护进程启动时会自动检测一次环境状态，不会管理未在中心添加过的 Docker 容器。</div>
       <div class="mt" style="overflow:auto;">
         <table>
-          <thead><tr><th>容器</th><th>Python</th><th>dyno</th><th>dynolog</th><th>msmonitor</th><th>状态</th><th>Dynolog 端口</th></tr></thead>
+          <thead><tr><th>容器</th><th>Python</th><th>dyno</th><th>dynolog</th><th>msmonitor</th><th>状态</th><th>容器内 Dynolog 端口</th></tr></thead>
           <tbody id="containerBody"></tbody>
         </table>
       </div>
@@ -125,7 +124,6 @@ function renderContainers(list) {
     <td>${c.dynolog_port || '—'}</td>
   </tr>`).join('');
   $('vManagedCount').textContent = rows.length;
-  const portEl = $('vDynologPort'); if (portEl) { const p = rows.map(c => c.dynolog_port).filter(Boolean); portEl.textContent = p.length ? p.join(', ') : '—'; }
 }
 async function refresh() {
   try {
