@@ -17,6 +17,8 @@ type fakeContainerRuntime struct {
 	msmonitorInstalled bool
 	installFail        bool
 	dynologRunning     bool
+	startStaysDown     bool
+	psOutput           string
 	execs              []string
 	copiedTo           []string
 	started            []string
@@ -63,6 +65,13 @@ func (f *fakeContainerRuntime) Exec(_ context.Context, _ string, args ...string)
 			return nil, nil
 		}
 		return nil, errors.New("not running")
+	case args[0] == "sh" && strings.Contains(joined, "ps -ef"):
+		if f.dynologRunning {
+			return []byte("root 123 1 0 00:00 ? 00:00:00 /usr/local/bin/dynolog --enable-ipc-monitor --certs-dir NO_CERTS -port 1778\n"), nil
+		}
+		return []byte(f.psOutput), nil
+	case args[0] == "sh" && strings.Contains(joined, "tail -n"):
+		return []byte("dynolog failed to start"), nil
 	case (args[0] == "python3" || args[0] == "python") && strings.Contains(joined, "pip"):
 		if f.installFail {
 			return nil, errors.New("pip failed")
@@ -82,7 +91,11 @@ func (f *fakeContainerRuntime) CopyTo(_ context.Context, src, _, dst string) err
 	return nil
 }
 func (f *fakeContainerRuntime) StartDetached(_ context.Context, _ string, args ...string) error {
-	f.started = append(f.started, strings.Join(args, " "))
+	joined := strings.Join(args, " ")
+	f.started = append(f.started, joined)
+	if strings.Contains(joined, "dynolog") && !f.startStaysDown {
+		f.dynologRunning = true
+	}
 	return nil
 }
 
@@ -183,6 +196,33 @@ func TestContainerControlEndpointsDoNotRequireMatchKey(t *testing.T) {
 	d.httpServer().Handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("local sync without protocol header status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestContainerManagerEnsureDynologDoesNotSelfMatchShell(t *testing.T) {
+	rt := &fakeContainerRuntime{
+		dynoInstalled: true, dynologInstalled: true,
+		psOutput: "root 1 1 0 00:00 ? 00:00:00 sh -c pgrep -f 'dynolog --enable-ipc-monitor --certs-dir NO_CERTS'\n",
+	}
+	m := NewContainerManager(rt, t.TempDir(), nil)
+	port, err := m.EnsureDynolog(context.Background(), "worker-a")
+	if err != nil {
+		t.Fatalf("EnsureDynolog: %v", err)
+	}
+	if port != defaultDynologPort || len(rt.started) != 1 {
+		t.Fatalf("self-matching ps line must not skip dynolog start: port=%d started=%v", port, rt.started)
+	}
+}
+
+func TestContainerManagerEnsureDynologReportsEarlyExitLog(t *testing.T) {
+	rt := &fakeContainerRuntime{dynoInstalled: true, dynologInstalled: true, startStaysDown: true}
+	m := NewContainerManager(rt, t.TempDir(), nil)
+	port, err := m.EnsureDynolog(context.Background(), "worker-a")
+	if err == nil {
+		t.Fatalf("EnsureDynolog should fail when process exits immediately, port=%d", port)
+	}
+	if port != 0 || !strings.Contains(err.Error(), "dynolog failed to stay running") || !strings.Contains(err.Error(), "dynolog failed to start") {
+		t.Fatalf("port=%d err=%v, want 0 and diagnostic log", port, err)
 	}
 }
 

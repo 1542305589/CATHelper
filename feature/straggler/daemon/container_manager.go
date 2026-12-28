@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +19,11 @@ const (
 	dynologDebURL       = "https://ascend-package.obs.cn-north-4.myhuaweicloud.com/msmonitor/daily/2026040207/deb/aarch64/dynolog_0.3.2_1.aarch64.deb"
 	msmonitorWheelVer   = "26.2.0"
 	containerInstallDir = "/tmp/straggler-install"
+	containerDynologLog = "/tmp/straggler-dynolog.log"
 	defaultDynologPort  = 1778
 )
+
+var dynologPortPattern = regexp.MustCompile(`(?:^|\s)(?:-port|--port)[= ](\d+)`)
 
 // ContainerRuntime abstracts docker exec/cp so tests can use an in-memory fake.
 type ContainerRuntime interface {
@@ -314,21 +318,82 @@ func (m *ContainerManager) EnsureContainer(ctx context.Context, container string
 	return caps, nil
 }
 
+// findDynologProcess reports whether a real dynolog process is running in the
+// container and returns its -port when visible. It deliberately parses `ps -ef`
+// instead of running `pgrep -f '<pattern>'`: the pattern text itself appears in
+// the `sh -c ...` command line, so pgrep -f would match its own parent shell and
+// falsely report dynolog as running.
+func (m *ContainerManager) findDynologProcess(ctx context.Context, container string) (running bool, port int) {
+	out, err := m.runtime.Exec(ctx, container, "sh", "-c", "ps -efww 2>/dev/null || ps -ef 2>/dev/null || true")
+	if err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.Contains(line, "<defunct>") {
+				continue
+			}
+			fields := strings.Fields(line)
+			// Standard `ps -ef` columns: UID PID PPID C STIME TTY TIME CMD...
+			// Only accept dynolog as the executable token (field 8), never as
+			// an argument inside a shell command line.
+			if len(fields) < 8 || filepath.Base(fields[7]) != "dynolog" {
+				continue
+			}
+			if match := dynologPortPattern.FindStringSubmatch(line); len(match) == 2 {
+				if p, err := strconv.Atoi(match[1]); err == nil {
+					port = p
+				}
+			}
+			return true, port
+		}
+	}
+	// Fallback for containers without ps: match the exact process name, which
+	// cannot self-match the `sh -c` wrapper.
+	if _, err := m.runtime.Exec(ctx, container, "sh", "-c", "pgrep -x dynolog >/dev/null 2>&1"); err == nil {
+		return true, 0
+	}
+	return false, 0
+}
+
+func (m *ContainerManager) configuredDynologPort() int {
+	if m.dynologPort > 0 {
+		return m.dynologPort
+	}
+	return defaultDynologPort
+}
+
 // EnsureDynolog starts the container-local dynolog collector if it is not
-// already running, returning the IPC port used by dyno inside the container.
+// already running, verifies the process stays alive, and only then returns the
+// IPC port used by dyno inside the container.
 func (m *ContainerManager) EnsureDynolog(ctx context.Context, container string) (int, error) {
-	if _, err := m.runtime.Exec(ctx, container, "sh", "-c", "pgrep -f '"+dynologCmdPattern+"' >/dev/null 2>&1"); err == nil {
-		return m.dynologPort, nil
+	if running, actualPort := m.findDynologProcess(ctx, container); running {
+		if actualPort <= 0 {
+			actualPort = m.configuredDynologPort()
+		}
+		return actualPort, nil
 	}
 	if _, err := m.runtime.Exec(ctx, container, "sh", "-c", "command -v dynolog >/dev/null 2>&1"); err != nil {
 		return 0, fmt.Errorf("dynolog not installed in container %s: %w", container, err)
 	}
-	port := m.dynologPort
-	if port <= 0 {
-		port = defaultDynologPort
-	}
-	if err := m.runtime.StartDetached(ctx, container, "dynolog", "--enable-ipc-monitor", "--certs-dir", "NO_CERTS", "-port", strconv.Itoa(port)); err != nil {
+	port := m.configuredDynologPort()
+	script := fmt.Sprintf("exec dynolog --enable-ipc-monitor --certs-dir NO_CERTS -port %d >%s 2>&1", port, containerDynologLog)
+	if err := m.runtime.StartDetached(ctx, container, "sh", "-c", script); err != nil {
 		return 0, err
 	}
-	return port, nil
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if running, actualPort := m.findDynologProcess(ctx, container); running {
+			if actualPort <= 0 {
+				actualPort = port
+			}
+			return actualPort, nil
+		}
+		if time.Now().After(deadline) {
+			out, _ := m.runtime.Exec(ctx, container, "sh", "-c", "tail -n 30 "+containerDynologLog+" 2>/dev/null || true")
+			detail := strings.TrimSpace(string(out))
+			if detail == "" {
+				detail = "process exited immediately (no log output)"
+			}
+			return 0, fmt.Errorf("dynolog failed to stay running in container %s: %s", container, detail)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
