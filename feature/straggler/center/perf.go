@@ -322,42 +322,6 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 
 	results := make([][]perf.TestResult, len(daemons))
 
-	healthSkip := func(i int, testID string) (bool, string) {
-		if i < 0 || i >= len(infos) || infos[i].err != nil {
-			return false, ""
-		}
-		h := infos[i].info.Health
-		if h == nil || !h.Available {
-			return false, ""
-		}
-		reason := func() string {
-			if len(h.Reasons) > 0 {
-				return "health: " + strings.Join(h.Reasons, "; ")
-			}
-			return "health: node skipped"
-		}
-		if h.SkipAll {
-			return true, reason()
-		}
-		if perfContains(h.SkipTests, testID) {
-			return true, "health: skip " + testID + ": " + reason()
-		}
-		return false, ""
-	}
-
-	makeSkippedResult := func(testID, reason string) perf.TestResult {
-		def, _ := perf.TestByID(testID)
-		name := def.Name
-		if name == "" {
-			name = testID
-		}
-		return perf.TestResult{
-			ID: testID, Name: name, Category: def.Category,
-			Component: def.Component, DataSource: def.DataSource,
-			Status: "skipped", Device: -1, PeerDevice: -1, Error: reason,
-		}
-	}
-
 	nodeDMIValid := func(testID string, results []perf.TestResult) bool {
 		seen := false
 		for _, t := range results {
@@ -388,21 +352,7 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 			wg.Add(1)
 			go func(i int, d *Daemon) {
 				defer wg.Done()
-				skipReasons := map[string]string{}
-				nodeTests := make([]string, 0, len(tests))
-				for _, tid := range tests {
-					if skip, reason := healthSkip(i, tid); skip {
-						skipReasons[tid] = reason
-					} else {
-						nodeTests = append(nodeTests, tid)
-					}
-				}
-				if len(nodeTests) == 0 {
-					for _, tid := range tests {
-						batch[i] = append(batch[i], makeSkippedResult(tid, skipReasons[tid]))
-					}
-					return
-				}
+				nodeTests := append([]string(nil), tests...)
 				cfg := perf.NodeConfig{
 					Tests: nodeTests, Device: -1, PeerDevice: -1, RoceDev: -1,
 					MatMulSize: req.MatMulSize, MatMulDType: req.MatMulDType,
@@ -425,19 +375,11 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 				if nr.Error != "" {
 					batch[i] = append(batch[i], perf.TestResult{ID: "node", Name: "节点测试", Status: "error", Device: -1, PeerDevice: -1, Error: nr.Error})
 				}
-				for _, tid := range tests {
-					if reason, ok := skipReasons[tid]; ok {
-						batch[i] = append(batch[i], makeSkippedResult(tid, reason))
-					}
-				}
-				if failFast && len(tests) > 0 {
-					if _, skipped := skipReasons[tests[0]]; !skipped &&
-						(nr.Error != "" || !nodeDMIValid(tests[0], nr.Tests)) {
-						// First node failure aborts ascend-dmi on the other nodes;
-						// the caller then discards this batch and retests ALL nodes
-						// with the operator fallback.
-						cancelOnce.Do(batchCancel)
-					}
+				if failFast && len(tests) > 0 && (nr.Error != "" || !nodeDMIValid(tests[0], nr.Tests)) {
+					// First node failure aborts ascend-dmi on the other nodes;
+					// the caller then discards this batch and retests ALL nodes
+					// with the operator fallback.
+					cancelOnce.Do(batchCancel)
 				}
 			}(i, d)
 		}
@@ -446,9 +388,6 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	expectedSamples := func(i int, testID string) int {
-		if skip, _ := healthSkip(i, testID); skip {
-			return 0
-		}
 		devCount := len(infos[i].info.Devices)
 		if req.Device != nil {
 			devCount = 1
@@ -546,13 +485,8 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 
 	// Cross-node HCCS (A3 super pod): mpirun + ascend-dmi --sp 2.
 	if wantHCCS {
-		hccsSkip := map[int]string{}
 		launchIdx, peerIdx := -1, -1
 		for i, pi := range infos {
-			if skip, reason := healthSkip(i, "hccs_cross"); skip {
-				hccsSkip[i] = reason
-				continue
-			}
 			if pi.err != nil || !pi.info.Tools["ascend-dmi"] || !pi.info.Tools["mpirun"] || !isA3Node(pi.info) {
 				continue
 			}
@@ -640,19 +574,12 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 					results[i] = append(results[i], tests...)
 				}
 			}
-			for i, reason := range hccsSkip {
-				results[i] = append(results[i], makeSkippedResult("hccs_cross", reason))
-			}
 		} else {
 			for i := range daemons {
-				if reason, ok := hccsSkip[i]; ok {
-					results[i] = append(results[i], makeSkippedResult("hccs_cross", reason))
-					continue
-				}
 				results[i] = append(results[i], perf.TestResult{
 					ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类",
 					Component: "HCCS 带宽（跨机）", DataSource: "mpirun+ascend-dmi",
-					Status: "skipped", Device: -1, PeerDevice: -1,
+					Status: "error", Device: -1, PeerDevice: -1,
 					Error: "需要至少两个可用 A3 + mpirun + ascend-dmi 节点",
 				})
 			}
@@ -661,13 +588,8 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 
 	if runRoce {
 		// Choose two distinct healthy nodes with hccn_tool + RoCE IPs.
-		roceSkip := map[int]string{}
 		serverIdx, clientIdx := -1, -1
 		for i, pi := range infos {
-			if skip, reason := healthSkip(i, "roce"); skip {
-				roceSkip[i] = reason
-				continue
-			}
 			if pi.err != nil || !pi.info.Tools["hccn_tool"] || len(roceDevices(pi.info)) == 0 {
 				continue
 			}
@@ -770,18 +692,11 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 			results[serverIdx] = append(results[serverIdx], runDirection(clientIdx, serverIdx)...)
 			// node clientIdx -> node serverIdx: server on serverIdx, client on clientIdx.
 			results[clientIdx] = append(results[clientIdx], runDirection(serverIdx, clientIdx)...)
-			for i, reason := range roceSkip {
-				results[i] = append(results[i], makeSkippedResult("roce", reason))
-			}
 		} else {
 			for i := range daemons {
-				if reason, ok := roceSkip[i]; ok {
-					results[i] = append(results[i], makeSkippedResult("roce", reason))
-					continue
-				}
 				results[i] = append(results[i], perf.TestResult{
 					ID: "roce", Name: "hccn_tool roce_test", Category: "网络类",
-					Component: "RoCE 带宽", DataSource: "hccn_tool", Status: "skipped", Device: -1, PeerDevice: -1,
+					Component: "RoCE 带宽", DataSource: "hccn_tool", Status: "error", Device: -1, PeerDevice: -1,
 					Error: "需要至少两个可用 hccn_tool/RoCE IP 的节点",
 				})
 			}
