@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 func writeKPIJSONL(t *testing.T, dir string, lines ...string) {
@@ -20,6 +22,7 @@ func writeKPIJSONL(t *testing.T, dir string, lines ...string) {
 
 func serveDaemon(d *Daemon, method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	protocol.Set(req.Header)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}

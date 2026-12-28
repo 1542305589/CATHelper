@@ -122,6 +122,8 @@ type CombinedOutput struct {
 
 // statusResponse is the GET /status payload.
 type statusResponse struct {
+	ProtocolVersion   int               `json:"protocol_version"`
+	Role              string            `json:"role"`
 	State             string            `json:"state"`
 	IntervalSec       int64             `json:"interval_sec"`
 	CollectWait       int64             `json:"collect_wait"`

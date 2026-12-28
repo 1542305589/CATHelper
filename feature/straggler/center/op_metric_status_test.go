@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/profiling/detector"
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 func TestHandleOpMetricStatuses(t *testing.T) {
@@ -109,8 +110,8 @@ func TestProbeRestoresTokenCapability(t *testing.T) {
 	b := &Business{Name: "biz", Daemons: []*Daemon{d}}
 	c := &Center{biz: map[string]*Business{}, logf: noopLogf}
 	p := daemonProbe{
-		b: b, d: d, key: "secret", healthOK: true,
-		st: &matchStatusResp{Matched: true, ReportEtaMs: 156000, RoundTokenSupported: true, CollectWait: 60},
+		b: b, d: d, key: "secret", healthOK: true, protocolOK: true,
+		st: &matchStatusResp{ProtocolVersion: protocol.Version, Role: protocol.DaemonRole, Matched: true, ReportEtaMs: 156000, RoundTokenSupported: true, CollectWait: 60},
 	}
 	c.applyProbeLocked(p)
 	if !d.tokenCapable {

@@ -6,6 +6,7 @@ import (
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/config"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/profiling/detector"
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/report"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/utils"
 )
@@ -32,12 +34,13 @@ const (
 // daemonProbe is one daemon's probe target and result. The center lock is only
 // held while snapshotting targets and applying results, never during HTTP I/O.
 type daemonProbe struct {
-	b        *Business
-	d        *Daemon
-	key      string
-	healthOK bool
-	st       *matchStatusResp
-	stErr    error
+	b          *Business
+	d          *Daemon
+	key        string
+	healthOK   bool
+	protocolOK bool
+	st         *matchStatusResp
+	stErr      error
 }
 
 // heartbeatLoop probes every daemon (healthz + match_status) forever. Probes run
@@ -69,11 +72,13 @@ func (c *Center) heartbeatLoop() {
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				p := &probes[i]
-				if !daemonHealth(p.d) {
+				alive, protoOK := daemonHealth(p.d)
+				if !alive {
 					return
 				}
 				p.healthOK = true
-				if p.key == "" {
+				p.protocolOK = protoOK
+				if !protoOK || p.key == "" {
 					return
 				}
 				p.st, p.stErr = daemonMatchStatus(p.d, p.key)
@@ -333,6 +338,12 @@ func (c *Center) applyProbeLocked(p daemonProbe) bool {
 		}
 		return false
 	}
+	if !p.protocolOK {
+		d.failCount = 0
+		d.healthy = false
+		d.matchState = "incompatible"
+		return false
+	}
 	d.failCount = 0
 	d.healthy = true
 
@@ -341,7 +352,15 @@ func (c *Center) applyProbeLocked(p daemonProbe) bool {
 		return false
 	}
 	if p.stErr != nil {
+		if errors.Is(p.stErr, protocol.ErrIncompatible) {
+			d.matchState = "incompatible"
+			return false
+		}
 		d.matchState = ""
+		return false
+	}
+	if p.st == nil || !protocol.ValidVersion(p.st.ProtocolVersion) || p.st.Role != protocol.DaemonRole {
+		d.matchState = "incompatible"
 		return false
 	}
 	switch {
@@ -375,17 +394,20 @@ func (c *Center) applyProbeLocked(p daemonProbe) bool {
 	return false
 }
 
-func daemonHealth(d *Daemon) bool {
+func daemonHealth(d *Daemon) (alive, protocolOK bool) {
 	resp, err := httpGet(d.BaseURL() + "/healthz")
 	if err != nil {
-		return false
+		return false, false
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
-	return resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "ok"
+	alive = resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "ok"
+	return alive, alive && protocol.Check(resp.Header)
 }
 
 type matchStatusResp struct {
+	ProtocolVersion     int    `json:"protocol_version"`
+	Role                string `json:"role"`
 	State               string `json:"state"`
 	Matched             bool   `json:"matched"`
 	Other               bool   `json:"other"`
@@ -1080,7 +1102,12 @@ func (c *Center) selfURL() string {
 
 func httpGet(url string) (*http.Response, error) {
 	client := &http.Client{Timeout: 3 * time.Second}
-	return client.Get(url)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	protocol.Set(req.Header)
+	return client.Do(req)
 }
 
 func getJSON(url, key string, out any) error {
@@ -1088,12 +1115,19 @@ func getJSON(url, key string, out any) error {
 	if key != "" {
 		req.Header.Set("X-Match-Key", key)
 	}
+	protocol.Set(req.Header)
 	client := &http.Client{Timeout: 3 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	if !protocol.Check(resp.Header) {
+		return protocol.ErrIncompatible
+	}
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
@@ -1111,12 +1145,16 @@ func doJSON(method, url string, body any, key string) (map[string]any, error) {
 	if key != "" {
 		req.Header.Set("X-Match-Key", key)
 	}
+	protocol.Set(req.Header)
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if !protocol.Check(resp.Header) {
+		return nil, protocol.ErrIncompatible
+	}
 	var out map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&out)
 	if resp.StatusCode >= 300 {

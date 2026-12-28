@@ -15,6 +15,7 @@ import (
 
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/config"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/profiling/detector"
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 // httpServer builds the center's HTTP mux.
@@ -30,14 +31,11 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("POST /center/nodes/unmatch", c.handleUnmatchNode)
 	mux.HandleFunc("POST /center/business", c.handleAddBusiness)
 	mux.HandleFunc("DELETE /center/business/{name}", c.handleRemoveBusiness)
-	mux.HandleFunc("POST /center/business/{name}/daemon", c.handleAddDaemon)
-	mux.HandleFunc("DELETE /center/business/{name}/daemon", c.handleRemoveDaemon)
-	mux.HandleFunc("POST /center/business/{name}/daemon/match", c.handleMatchDaemon)
-	mux.HandleFunc("POST /center/business/{name}/daemon/unmatch", c.handleUnmatchDaemon)
-	mux.HandleFunc("POST /center/op_metric/{business}/{daemon}", c.handleOpMetric)
-	mux.HandleFunc("POST /center/profiler/upload/{business}/{node}/{container}/{round}", c.handleProfilerUpload)
-	mux.HandleFunc("POST /center/profiler/report/{business}/{node}/{container}/{round}", c.handleProfilerReport)
-	mux.HandleFunc("POST /center/kpi/{business}/{daemon}", c.handleKPIIngest)
+	// Target-only center: legacy business daemon endpoints are intentionally gone.
+	mux.HandleFunc("POST /center/op_metric/{business}/{daemon}", requireDaemonProtocol(c.handleOpMetric))
+	mux.HandleFunc("POST /center/profiler/upload/{business}/{node}/{container}/{round}", requireDaemonProtocol(c.handleProfilerUpload))
+	mux.HandleFunc("POST /center/profiler/report/{business}/{node}/{container}/{round}", requireDaemonProtocol(c.handleProfilerReport))
+	mux.HandleFunc("POST /center/kpi/{business}/{daemon}", requireDaemonProtocol(c.handleKPIIngest))
 	mux.HandleFunc("GET /center/business/{name}/kpi/devices", c.handleBusinessKPIDevices)
 	mux.HandleFunc("GET /center/business/{name}/console/kpi", c.handleBusinessConsoleKPI)
 	mux.HandleFunc("GET /center/business/{name}/console/kpi/series", c.handleBusinessKPISeries)
@@ -68,7 +66,27 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("POST /center/business/{name}/vllm", c.handleSetVLLMMetrics)
 	mux.HandleFunc("DELETE /center/business/{name}/vllm", c.handleUnsetVLLMMetrics)
 	mux.HandleFunc("GET /center/business/{name}/metrics", c.handleBusinessMetrics)
-	return &http.Server{Handler: mux}
+	return &http.Server{Handler: withCenterProtocol(mux)}
+}
+
+// withCenterProtocol stamps every center HTTP response with the protocol
+// version so a new daemon can reject an old center immediately.
+func withCenterProtocol(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protocol.Set(w.Header())
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireDaemonProtocol rejects old daemons on every daemon -> center endpoint.
+func requireDaemonProtocol(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !protocol.Check(r.Header) {
+			http.Error(w, protocol.IncompatibleMessage(), http.StatusUpgradeRequired)
+			return
+		}
+		next(w, r)
+	}
 }
 
 func (c *Center) handleHealthz(w http.ResponseWriter, r *http.Request) {
@@ -130,6 +148,8 @@ func daemonState(d *Daemon) string {
 		return "unmatched"
 	case "other":
 		return "other"
+	case "incompatible":
+		return "incompatible"
 	case "report_failed":
 		return "report_failed"
 	case "reported_failed":
@@ -217,7 +237,7 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		Targets                []BusinessTarget `json:"targets"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
-		http.Error(w, `invalid body: {"name","interval_sec","kpi_interval_sec","kpi_report_interval_sec","daemons":[{"ip","port"}]}`, http.StatusBadRequest)
+		http.Error(w, `invalid body: {"name","interval_sec","kpi_interval_sec","targets":[{"node_addr":"ip:port","container":"name"}]}`, http.StatusBadRequest)
 		return
 	}
 	if req.IntervalSec <= 0 {
@@ -256,64 +276,46 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "business already exists", http.StatusConflict)
 		return
 	}
-	if len(req.Targets) > 0 && len(req.Daemons) > 0 {
+	if len(req.Daemons) > 0 {
 		c.mu.Unlock()
-		http.Error(w, "business cannot mix daemons and targets", http.StatusBadRequest)
+		http.Error(w, "legacy daemons mode is no longer supported; register the node and use targets", http.StatusBadRequest)
 		return
 	}
-	if len(req.Targets) > 0 {
-		seenTargets := make(map[string]bool, len(req.Targets))
-		for i := range req.Targets {
-			t := &req.Targets[i]
-			t.NodeAddr = strings.TrimSpace(t.NodeAddr)
-			t.Container = strings.TrimSpace(t.Container)
-			t.KPIDir = strings.TrimSpace(t.KPIDir)
-			if t.NodeAddr == "" || t.Container == "" {
-				c.mu.Unlock()
-				http.Error(w, "target requires node_addr and container", http.StatusBadRequest)
-				return
-			}
-			if c.nodes[t.NodeAddr] == nil {
-				c.mu.Unlock()
-				http.Error(w, "target node not found: "+t.NodeAddr, http.StatusBadRequest)
-				return
-			}
-			key := t.NodeAddr + "|" + t.Container
-			if seenTargets[key] {
-				c.mu.Unlock()
-				http.Error(w, "duplicate target: "+key, http.StatusConflict)
-				return
-			}
-			seenTargets[key] = true
-		}
+	if len(req.Targets) == 0 {
+		c.mu.Unlock()
+		http.Error(w, "targets is required: bind at least one node_addr@container target", http.StatusBadRequest)
+		return
 	}
-	seenDaemons := make(map[string]bool, len(req.Daemons))
-	for _, d := range req.Daemons {
-		if d == nil {
-			continue
-		}
-		addr := fmt.Sprintf("%s:%d", strings.TrimSpace(d.IP), d.Port)
-		if seenDaemons[addr] {
+	seenTargets := make(map[string]bool, len(req.Targets))
+	for i := range req.Targets {
+		t := &req.Targets[i]
+		t.NodeAddr = strings.TrimSpace(t.NodeAddr)
+		t.Container = strings.TrimSpace(t.Container)
+		t.KPIDir = strings.TrimSpace(t.KPIDir)
+		if t.NodeAddr == "" || t.Container == "" {
 			c.mu.Unlock()
-			http.Error(w, "duplicate daemon in business: "+addr, http.StatusConflict)
+			http.Error(w, "target requires node_addr and container", http.StatusBadRequest)
 			return
 		}
-		seenDaemons[addr] = true
-		if owner := c.daemonConflictLocked(req.Name, d.IP, d.Port); owner != nil {
+		if c.nodes[t.NodeAddr] == nil {
 			c.mu.Unlock()
-			http.Error(w, fmt.Sprintf("daemon %s already belongs to business %s", addr, owner.Name), http.StatusConflict)
+			http.Error(w, "target node not found: "+t.NodeAddr, http.StatusBadRequest)
 			return
 		}
+		key := t.NodeAddr + "|" + t.Container
+		if seenTargets[key] {
+			c.mu.Unlock()
+			http.Error(w, "duplicate target: "+key, http.StatusConflict)
+			return
+		}
+		seenTargets[key] = true
 	}
 	b := &Business{
 		Name: req.Name, IntervalSec: req.IntervalSec,
 		KPIDetectIntervalSec:   req.KPIDetectIntervalSec,
 		KPIReportIntervalSec:   req.KPIDetectIntervalSec, // deprecated compatibility mirror
 		KPIAnomalyPersistCount: req.KPIAnomalyPersistCount,
-		Iterations:             defaultBusinessIterations, Daemons: req.Daemons, Targets: req.Targets,
-	}
-	if len(b.Daemons) == 0 && len(b.Targets) == 0 {
-		b.Daemons = []*Daemon{}
+		Iterations:             defaultBusinessIterations, Daemons: []*Daemon{}, Targets: req.Targets,
 	}
 	if b.Thresholds == (config.Thresholds{}) {
 		b.Thresholds = c.cfg.Thresholds
@@ -326,17 +328,12 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 	view := c.businessStatusOfLocked(b)
 	var targetNodes []*Daemon
 	for _, t := range b.Targets {
-		if d := c.nodes[t.NodeAddr]; d != nil {
+		if d := c.nodes[t.NodeAddr]; d != nil && (d.matchState == "healthy" || d.healthy) {
 			targetNodes = append(targetNodes, d)
 		}
 	}
 	c.mu.Unlock()
 
-	// Attempt to match the newly added daemons (async; the probe loop will
-	// classify any that fail as unmatched/other).
-	for _, d := range b.Daemons {
-		go c.tryMatch(b, d)
-	}
 	for _, d := range targetNodes {
 		go c.syncNodeContainers(d)
 	}

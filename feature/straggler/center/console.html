@@ -25,7 +25,7 @@
   .badge.other { background:#9333ea; }
   .badge.report_failed { background:#eab308; }
   .badge.reported_failed { background:#eab308; }
-  .badge.disconnected { background:var(--red); }
+  .badge.disconnected, .badge.incompatible { background:var(--red); }
   button { border:1px solid var(--border); background:var(--card); padding:5px 11px; border-radius:7px; font-size:12px; cursor:pointer; }
   button:hover { border-color:var(--primary); color:var(--primary); }
   button.danger { color:var(--red); }
@@ -85,7 +85,7 @@
         <button class="primary" onclick="addBusiness()">添加</button>
       </div>
       <div class="muted mt">KPI 检测周期默认 60s；某设备某指标需连续达到配置的异常次数（默认 5 次 active 检测异常）才写入报告并触发 profiler。</div>
-      <div class="muted mt">目标格式：ip:port@container，可逗号分隔多个；也兼容旧的 ip:port 守护进程模式。</div>
+      <div class="muted mt">目标格式：ip:port@container，可逗号分隔多个；只支持宿主机守护进程 + 节点容器目标。</div>
     </div>
   </div>
 
@@ -138,21 +138,8 @@ async function del(url) {
   if (!r.ok) throw new Error(r.status);
 }
 
-function daemonRow(biz, d) {
-  return `<tr>
-    <td><a class="daemon-link" href="http://${d.ip}:${d.port}/" target="_blank">${d.ip}:${d.port}</a></td>
-    <td><span class="badge ${d.state}">${stateLabel(d.state)}</span></td>
-    <td>${d.collect_wait ? d.collect_wait + 's' : '—'}</td>
-    <td>
-      <button onclick="matchDaemon('${biz}','${d.ip}',${d.port})">匹配</button>
-      <button onclick="unmatchDaemon('${biz}','${d.ip}',${d.port})">解除匹配</button>
-      <button class="danger" onclick="removeDaemon('${biz}','${d.ip}',${d.port})">删除</button>
-    </td>
-  </tr>`;
-}
-
 function stateLabel(s) {
-  return {healthy:'已匹配', unmatched:'未匹配', other:'已和其他中心匹配', report_failed:'上报失败', reported_failed:'上报失败', disconnected:'断连'}[s] || s;
+  return {healthy:'已匹配', unmatched:'未匹配', other:'已和其他中心匹配', incompatible:'协议不兼容（需更新守护进程）', report_failed:'上报失败', reported_failed:'上报失败', disconnected:'断连'}[s] || s;
 }
 
 function render(list) {
@@ -174,7 +161,19 @@ function render(list) {
   const el = $('list');
   el.innerHTML = '';
   for (const b of list.businesses || []) {
-    const allHealthy = b.daemons.length > 0 && b.daemons.every(d => d.state === 'healthy');
+    const targetRows = (b.targets || []).map(t => {
+      const d = (b.daemons || []).find(x => `${x.ip}:${x.port}` === t.node_addr);
+      const state = d ? d.state : 'disconnected';
+      return `<tr>
+        <td>${escAttr(t.node_addr)}@${escAttr(t.container)}</td>
+        <td><span class="badge ${state}">${stateLabel(state)}</span></td>
+        <td>${d && d.collect_wait ? d.collect_wait + 's' : '—'}</td>
+      </tr>`;
+    }).join('');
+    const allHealthy = (b.targets || []).length > 0 && (b.targets || []).every(t => {
+      const d = (b.daemons || []).find(x => `${x.ip}:${x.port}` === t.node_addr);
+      return d && d.state === 'healthy';
+    });
     const summary = `<span class="badge ${allHealthy ? 'healthy' : 'disconnected'}">${allHealthy ? '可触发' : '已冻结'}</span>`;
     const card = document.createElement('div');
     card.className = 'card';
@@ -182,20 +181,16 @@ function render(list) {
       <div class="biz-head" onclick="toggleDetail(this)">
         <span class="name">${escAttr(b.name)}</span>
         <a class="console-link" href="/center/business/${encodeURIComponent(b.name)}/console" onclick="event.stopPropagation()">进入控制台</a>
-        <span class="muted">周期 ${b.interval_sec}s · ${b.daemons.length} 守护进程</span>
+        <span class="muted">周期 ${b.interval_sec}s · ${(b.targets || []).length} 目标</span>
         ${summary}
         <span class="del-row"><button class="danger" onclick="event.stopPropagation();removeBusiness('${escJS(b.name)}')">删除业务</button></span>
       </div>
       <div class="body" style="display:${expanded.has(b.name) ? '' : 'none'}">
         <table>
-          <thead><tr><th>守护进程</th><th>状态</th><th>等待完成采集时间</th><th>操作</th></tr></thead>
-          <tbody>${b.daemons.map(d => daemonRow(b.name, d)).join('')}</tbody>
+          <thead><tr><th>节点目标</th><th>状态</th><th>等待完成采集时间</th></tr></thead>
+          <tbody>${targetRows || '<tr><td colspan="3" class="muted">无目标</td></tr>'}</tbody>
         </table>
-        ${(b.targets || []).length ? `<div class="mt"><b>业务目标</b> ${b.targets.map(t => `<span class="tag">${escAttr(t.node_addr)}@${escAttr(t.container)}</span>`).join(' ')}</div>` : ''}
         <div class="row mt">
-          <input id="dip-${escAttr(b.name)}" placeholder="ip" value="${escAttr(inputVals['dip-' + b.name] ?? '')}">
-          <input id="dport-${escAttr(b.name)}" type="number" placeholder="port" style="width:90px" value="${escAttr(inputVals['dport-' + b.name] ?? '')}">
-          <button onclick="addDaemon('${escJS(b.name)}')">添加守护进程</button>
           <button onclick="openKPIFilter('${escJS(b.name)}')">KPI device/metric 过滤</button>
           <input id="vllm-${escAttr(b.name)}" placeholder="vllm /metrics URL" style="width:280px" value="${escAttr(inputVals['vllm-' + b.name] ?? (b.vllm_metrics || ''))}">
           <button onclick="setVllm('${escJS(b.name)}')">设置 vllm 接口</button>
@@ -227,25 +222,18 @@ async function addBusiness() {
   if (!kpiInterval || kpiInterval < 5 || kpiInterval > 86400) return toast('KPI 检测周期需在 [5, 86400] 秒之间', false);
   const rawTargets = ($('bizTargets').value || '').split(',').map(s => s.trim()).filter(Boolean);
   const targets = [];
-  const daemons = [];
   for (const s of rawTargets) {
-    if (s.includes('@')) {
-      const idx = s.lastIndexOf('@');
-      const node_addr = s.slice(0, idx).trim();
-      const container = s.slice(idx + 1).trim();
-      if (!node_addr || !container) return toast('目标格式应为 ip:port@container', false);
-      targets.push({ node_addr, container });
-    } else {
-      const [ip, port] = s.split(':');
-      daemons.push({ ip, port: parseInt(port, 10) });
-    }
+    if (!s.includes('@')) return toast('目标格式应为 ip:port@container', false);
+    const idx = s.lastIndexOf('@');
+    const node_addr = s.slice(0, idx).trim();
+    const container = s.slice(idx + 1).trim();
+    if (!node_addr || !container) return toast('目标格式应为 ip:port@container', false);
+    targets.push({ node_addr, container });
   }
-  if (targets.length && daemons.length) return toast('不能混用节点目标与旧守护进程格式', false);
+  if (!targets.length) return toast('请至少填写一个节点容器目标 ip:port@container', false);
   if (!name) return toast('请填写业务名称', false);
   try {
-    const payload = { name, interval_sec: interval, kpi_interval_sec: kpiInterval };
-    if (targets.length) payload.targets = targets;
-    if (daemons.length) payload.daemons = daemons;
+    const payload = { name, interval_sec: interval, kpi_interval_sec: kpiInterval, targets };
     await post('/center/business', payload);
     toast('已添加业务 ' + name, true);
     $('bizName').value = ''; $('bizTargets').value = '';
@@ -307,30 +295,6 @@ async function removeBusiness(name) {
   if (!confirm('删除业务 ' + name + '？将解除其所有守护进程匹配。')) return;
   try { await del('/center/business/' + encodeURIComponent(name)); toast('已删除', true); refresh(); }
   catch(e) { toast('删除失败：' + e.message, false); }
-}
-
-async function addDaemon(biz) {
-  const ip = $('dip-' + biz).value.trim();
-  const port = parseInt($('dport-' + biz).value, 10);
-  if (!ip || !port) return toast('请填写 ip 和 port', false);
-  try { await post('/center/business/' + encodeURIComponent(biz) + '/daemon', { ip, port }); toast('已添加守护进程', true); refresh(); }
-  catch(e) { toast('添加失败：' + e.message, false); }
-}
-
-async function removeDaemon(biz, ip, port) {
-  if (!confirm('删除守护进程 ' + ip + ':' + port + '？')) return;
-  try { await del('/center/business/' + encodeURIComponent(biz) + '/daemon?ip=' + ip + '&port=' + port); toast('已删除', true); refresh(); }
-  catch(e) { toast('删除失败：' + e.message, false); }
-}
-
-async function matchDaemon(biz, ip, port) {
-  try { await post('/center/business/' + encodeURIComponent(biz) + '/daemon/match', { ip, port }); toast('已发送匹配', true); refresh(); }
-  catch(e) { toast('匹配失败：' + e.message, false); }
-}
-
-async function unmatchDaemon(biz, ip, port) {
-  try { await post('/center/business/' + encodeURIComponent(biz) + '/daemon/unmatch', { ip, port }); toast('已解除匹配', true); refresh(); }
-  catch(e) { toast('解除失败：' + e.message, false); }
 }
 
 async function setVllm(biz) {

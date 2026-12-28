@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 func makeTestProfilerBundle(t *testing.T, manifest ProfilerBundleManifest, dbName string, dbData []byte) []byte {
@@ -102,6 +104,7 @@ func TestTriggerTargetDaemonCarriesBusinessContainerAndKey(t *testing.T) {
 	var got map[string]any
 	var gotKey string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protocol.Set(w.Header())
 		if r.URL.Path != "/daemon/trigger" {
 			http.NotFound(w, r)
 			return

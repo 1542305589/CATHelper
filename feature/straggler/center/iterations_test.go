@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 // fakeControlDaemon records the control requests the center sends to a daemon.
@@ -28,10 +30,19 @@ func newFakeControlDaemon(t *testing.T) *fakeControlDaemon {
 	t.Helper()
 	f := &fakeControlDaemon{}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protocol.Set(w.Header())
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.lastKey = r.Header.Get("X-Match-Key")
 		switch r.URL.Path {
+		case "/healthz":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("ok"))
+		case "/daemon/match_status":
+			writeJSON(w, map[string]any{
+				"state": "running", "matched": false,
+				"protocol_version": protocol.Version, "role": protocol.DaemonRole,
+			})
 		case "/daemon/iterations":
 			var req struct {
 				Iterations int `json:"iterations"`
@@ -43,7 +54,7 @@ func newFakeControlDaemon(t *testing.T) *fakeControlDaemon {
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			f.matchBody = body
-			writeJSON(w, map[string]any{"status": "matched", "collect_wait": 60, "report_eta_ms": 156000, "round_token_supported": true})
+			writeJSON(w, map[string]any{"status": "matched", "protocol_version": protocol.Version, "role": protocol.DaemonRole, "collect_wait": 60, "report_eta_ms": 156000, "round_token_supported": true})
 		case "/daemon/trigger":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -97,7 +108,10 @@ func newIterTestCenter(t *testing.T) *Center {
 
 func TestAddBusinessDefaultsIterations(t *testing.T) {
 	c := newIterTestCenter(t)
-	rr := serveCenter(c, http.MethodPost, "/center/business", `{"name":"b2","interval_sec":600,"kpi_interval_sec":60}`, nil)
+	c.mu.Lock()
+	c.nodes["1.2.3.4:8080"] = &Daemon{IP: "1.2.3.4", Port: 8080}
+	c.mu.Unlock()
+	rr := serveCenter(c, http.MethodPost, "/center/business", `{"name":"b2","interval_sec":600,"kpi_interval_sec":60,"targets":[{"node_addr":"1.2.3.4:8080","container":"worker-a"}]}`, nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("add business status = %d, body = %s", rr.Code, rr.Body.String())
 	}

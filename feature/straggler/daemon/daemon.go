@@ -21,6 +21,7 @@ import (
 
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/config"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/profiling/dataparse"
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/resource"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/utils"
 )
@@ -916,6 +917,7 @@ func (d *Daemon) postReport(roundToken, status, reason, stage string, ranks any,
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Match-Key", key)
+		protocol.Set(req.Header)
 		resp, rerr := client.Do(req)
 		if rerr == nil {
 			rb, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
@@ -1049,19 +1051,25 @@ func (d *Daemon) archiveOpMetric(root, archive string) error {
 	return copyDir(src, archive)
 }
 
-// centerAlive checks a center's /center/healthz endpoint.
+// centerAlive checks a center's /center/healthz endpoint and requires the same
+// protocol version. A new daemon refuses to stay matched to an old center.
 func centerAlive(center string) bool {
 	if center == "" {
 		return false
 	}
 	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(strings.TrimRight(center, "/") + "/center/healthz")
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(center, "/")+"/center/healthz", nil)
+	if err != nil {
+		return false
+	}
+	protocol.Set(req.Header)
+	resp, err := client.Do(req)
 	if err != nil {
 		return false
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64))
-	return resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "ok"
+	return resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) == "ok" && protocol.Check(resp.Header)
 }
 
 // stopTimer stops the cycle timer, draining any stale fire so a later Reset

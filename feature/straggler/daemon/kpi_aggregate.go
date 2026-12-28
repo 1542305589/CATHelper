@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 const (
@@ -92,14 +94,16 @@ type kpiAggregateRequest struct {
 // WindowEnd are daemon-local sample timestamps for diagnostics; Vals follows the
 // existing JSONL shape (device string → metric → aggregated value).
 type kpiAggregateResponse struct {
-	Node        string                        `json:"node,omitempty"`
-	WindowSec   int64                         `json:"window_sec"`
-	WindowStart int64                         `json:"window_start"`
-	WindowEnd   int64                         `json:"window_end"`
-	SampleCount int                           `json:"sample_count"`
-	MetricNames []string                      `json:"metric_names,omitempty"`
-	Processes   []kpiProcessInfo              `json:"processes,omitempty"`
-	Vals        map[string]map[string]float64 `json:"vals"`
+	ProtocolVersion int                           `json:"protocol_version"`
+	Role            string                        `json:"role,omitempty"`
+	Node            string                        `json:"node,omitempty"`
+	WindowSec       int64                         `json:"window_sec"`
+	WindowStart     int64                         `json:"window_start"`
+	WindowEnd       int64                         `json:"window_end"`
+	SampleCount     int                           `json:"sample_count"`
+	MetricNames     []string                      `json:"metric_names,omitempty"`
+	Processes       []kpiProcessInfo              `json:"processes,omitempty"`
+	Vals            map[string]map[string]float64 `json:"vals"`
 }
 
 var kpiCounterMetricNames = map[string]bool{
@@ -162,6 +166,8 @@ func (d *Daemon) handleDaemonKPIAggregate(w http.ResponseWriter, r *http.Request
 	}
 	d.recordPythonGCGen2(samples)
 	resp := aggregateKPISamplesWithGen2(samples, windowSec, req.Metrics, d.pythonGCGen2Fallback())
+	resp.ProtocolVersion = protocol.Version
+	resp.Role = protocol.DaemonRole
 	resp.Node, _ = os.Hostname()
 	writeJSON(w, resp)
 }

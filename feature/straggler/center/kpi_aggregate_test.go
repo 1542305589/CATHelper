@@ -10,7 +10,16 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
+
+func encodeTestAggregate(w http.ResponseWriter, resp kpiAggregateResponse) {
+	protocol.Set(w.Header())
+	resp.ProtocolVersion = protocol.Version
+	resp.Role = protocol.DaemonRole
+	_ = json.NewEncoder(w).Encode(resp)
+}
 
 func daemonFromTestServer(t *testing.T, srv *httptest.Server, key string) *Daemon {
 	t.Helper()
@@ -105,7 +114,7 @@ func TestCenterPullsDaemonAggregatesAndDetects(t *testing.T) {
 		gotKey = r.Header.Get("X-Match-Key")
 		_ = json.NewDecoder(r.Body).Decode(&gotBody)
 		mu.Unlock()
-		_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
+		encodeTestAggregate(w, kpiAggregateResponse{
 			Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 2,
 			MetricNames: []string{"power", "aicore_util", "aicore_freq", "roce_out_of_order"},
 			Vals: map[string]map[string]float64{
@@ -180,7 +189,7 @@ func TestCenterPullsDaemonAggregatesAndDetects(t *testing.T) {
 
 func TestCenterPullMissingDaemonResetsStreak(t *testing.T) {
 	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
+		encodeTestAggregate(w, kpiAggregateResponse{
 			Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 1,
 			Vals: map[string]map[string]float64{
 				"0": {"power": 100}, "1": {"power": 100}, "2": {"power": 100},
@@ -189,6 +198,7 @@ func TestCenterPullMissingDaemonResetsStreak(t *testing.T) {
 	}))
 	defer good.Close()
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protocol.Set(w.Header())
 		http.Error(w, "boom", http.StatusInternalServerError)
 	}))
 	defer bad.Close()
@@ -243,7 +253,7 @@ func TestKPIDevicesAndFilterRefreshFromDaemonsWhenStoreEmpty(t *testing.T) {
 			mu.Lock()
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			mu.Unlock()
-			_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
+			encodeTestAggregate(w, kpiAggregateResponse{
 				Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 4,
 				MetricNames: []string{"power", "aicore_util", "temp", "python_gc_gen0_1m_collections"},
 				Processes: []kpiProcessInfo{
@@ -357,7 +367,7 @@ func TestKPIDevicesAndFilterRefreshFromDaemonsWhenStoreEmpty(t *testing.T) {
 
 func TestKPIFilterRefreshUpdatesOptionsWhenStoreAlreadyHasOldMetrics(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
+		encodeTestAggregate(w, kpiAggregateResponse{
 			Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 1,
 			MetricNames: []string{"power", "python_gc_gen0_1m_collections", "rss"},
 			Processes:   []kpiProcessInfo{{PID: 11804, Comm: "VLLM::Worker_DP0_TP1_EP1"}},
@@ -403,7 +413,7 @@ func TestKPIFilterRefreshUpdatesOptionsWhenStoreAlreadyHasOldMetrics(t *testing.
 
 func TestCenterPullStaleDaemonWindowSkipsAndResetsStreak(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(kpiAggregateResponse{
+		encodeTestAggregate(w, kpiAggregateResponse{
 			Node: "node-a", WindowSec: 10, WindowStart: 990, WindowEnd: 1000, SampleCount: 1,
 			Vals: map[string]map[string]float64{
 				"0": {"power": 1000}, "1": {"power": 100}, "2": {"power": 100},
@@ -709,6 +719,7 @@ func TestTryMatchSendsKPIIntervalSec(t *testing.T) {
 	var mu sync.Mutex
 	var body map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protocol.Set(w.Header())
 		if r.URL.Path != "/daemon/match" {
 			http.NotFound(w, r)
 			return
@@ -716,7 +727,7 @@ func TestTryMatchSendsKPIIntervalSec(t *testing.T) {
 		mu.Lock()
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		mu.Unlock()
-		_ = json.NewEncoder(w).Encode(map[string]any{"collect_wait": 1, "round_token_supported": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"collect_wait": 1, "round_token_supported": true, "protocol_version": protocol.Version, "role": protocol.DaemonRole})
 	}))
 	defer srv.Close()
 	c := New(Config{DataDir: t.TempDir(), Port: 1})

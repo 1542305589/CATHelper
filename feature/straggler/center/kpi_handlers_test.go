@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 func newKPITestCenter(t *testing.T) *Center {
@@ -29,6 +31,7 @@ func newKPITestCenter(t *testing.T) *Center {
 
 func serveCenter(c *Center, method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	protocol.Set(req.Header)
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
@@ -473,8 +476,11 @@ func TestBusinessKPIIntervalAPI(t *testing.T) {
 
 func TestAddBusinessKPIIntervalAPI(t *testing.T) {
 	c := newKPITestCenter(t)
+	c.mu.Lock()
+	c.nodes["1.2.3.4:8080"] = &Daemon{IP: "1.2.3.4", Port: 8080}
+	c.mu.Unlock()
 	rr := serveCenter(c, http.MethodPost, "/center/business",
-		`{"name":"b2","interval_sec":600,"kpi_interval_sec":60,"kpi_report_interval_sec":300}`, nil)
+		`{"name":"b2","interval_sec":600,"kpi_interval_sec":60,"kpi_report_interval_sec":300,"targets":[{"node_addr":"1.2.3.4:8080","container":"worker-a"}]}`, nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("add business status = %d, body = %s", rr.Code, rr.Body.String())
 	}
@@ -483,17 +489,14 @@ func TestAddBusinessKPIIntervalAPI(t *testing.T) {
 		t.Fatalf("added business kpi interval = %+v, want 60", b)
 	}
 	rr = serveCenter(c, http.MethodPost, "/center/business",
-		`{"name":"b3","interval_sec":600,"kpi_interval_sec":1}`, nil)
+		`{"name":"b3","interval_sec":600,"kpi_interval_sec":1,"targets":[{"node_addr":"1.2.3.4:8080","container":"worker-b"}]}`, nil)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("invalid add business KPI interval status = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
 	}
 	rr = serveCenter(c, http.MethodPost, "/center/business",
 		`{"name":"b4","interval_sec":600,"kpi_interval_sec":60}`, nil)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("legacy add business status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-	if b := c.biz["b4"]; b == nil || b.KPIDetectIntervalSec != 60 {
-		t.Fatalf("legacy added business kpi interval = %+v, want 60", b)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("target-less add business status = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
 	}
 }
 

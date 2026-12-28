@@ -108,14 +108,22 @@ func TestTargetBusinessReadyAndStatusUseNodeRegistry(t *testing.T) {
 
 func TestAddBusinessMinimumInterval(t *testing.T) {
 	c := newKPITestCenter(t)
+	c.mu.Lock()
+	c.nodes["1.2.3.4:8080"] = &Daemon{IP: "1.2.3.4", Port: 8080}
+	c.mu.Unlock()
 	rr := serveCenter(c, http.MethodPost, "/center/business",
-		`{"name":"b2","interval_sec":300,"kpi_interval_sec":60}`, nil)
+		`{"name":"b2","interval_sec":300,"kpi_interval_sec":60,"targets":[{"node_addr":"1.2.3.4:8080","container":"worker-a"}]}`, nil)
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("short new-business interval status = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
 	}
 	rr = serveCenter(c, http.MethodPost, "/center/business",
-		`{"name":"b3","interval_sec":600,"kpi_interval_sec":60}`, nil)
+		`{"name":"b3","interval_sec":600,"kpi_interval_sec":60,"targets":[{"node_addr":"1.2.3.4:8080","container":"worker-a"}]}`, nil)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("valid new-business interval status = %d, want 200 (body=%s)", rr.Code, rr.Body.String())
+	}
+	rr = serveCenter(c, http.MethodPost, "/center/business",
+		`{"name":"b4","interval_sec":600,"kpi_interval_sec":60}`, nil)
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("target-less business status = %d, want 400 (body=%s)", rr.Code, rr.Body.String())
 	}
 }

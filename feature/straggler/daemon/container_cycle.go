@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 // ContainerCycleRequest is a center trigger for one business container.
@@ -371,12 +373,16 @@ func uploadProfilerBundle(ctx context.Context, centerAddr, key, business, node, 
 	}
 	req.Header.Set("Content-Type", "application/gzip")
 	req.Header.Set("X-Match-Key", key)
+	protocol.Set(req.Header)
 	client := &http.Client{Timeout: 5 * time.Minute}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
+	if !protocol.Check(resp.Header) {
+		return fmt.Errorf("%s", protocol.IncompatibleMessage())
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return fmt.Errorf("center upload returned %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
@@ -404,6 +410,7 @@ func (d *Daemon) postContainerStatus(status containerProfilerStatus) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Match-Key", key)
+	protocol.Set(req.Header)
 	client := &http.Client{Timeout: 15 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {

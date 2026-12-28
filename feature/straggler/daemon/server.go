@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/config"
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 // httpServer builds the net/http mux (standard library only). Routes:
@@ -38,23 +39,44 @@ func (d *Daemon) httpServer() *http.Server {
 	mux.HandleFunc("GET /straggler/op_metric/latest", d.handleOpMetricLatest)
 	mux.HandleFunc("GET /straggler/op_metric/{id}", d.handleOpMetricView)
 	mux.HandleFunc("GET /straggler/op_metric/{id}/{file}", d.handleOpMetricFile)
-	mux.HandleFunc("POST /daemon/start", d.handleDaemonStart)
-	mux.HandleFunc("POST /daemon/pause", d.handleDaemonPause)
-	mux.HandleFunc("POST /daemon/stop", d.handleDaemonStop)
-	mux.HandleFunc("POST /daemon/interval", d.handleDaemonInterval)
-	mux.HandleFunc("POST /daemon/iterations", d.handleDaemonSetIterations)
-	mux.HandleFunc("GET /daemon/thresholds", d.handleDaemonGetThresholds)
-	mux.HandleFunc("POST /daemon/thresholds", d.handleDaemonSetThresholds)
-	mux.HandleFunc("POST /daemon/trigger", d.handleDaemonTrigger)
-	mux.HandleFunc("POST /daemon/match", d.handleDaemonMatch)
-	mux.HandleFunc("POST /daemon/kpi/aggregate", d.handleDaemonKPIAggregate)
-	mux.HandleFunc("POST /daemon/container/install", d.handleDaemonContainerInstall)
-	mux.HandleFunc("POST /daemon/containers/sync", d.handleDaemonContainersSync)
+	mux.HandleFunc("POST /daemon/start", requireCenterProtocol(d.handleDaemonStart))
+	mux.HandleFunc("POST /daemon/pause", requireCenterProtocol(d.handleDaemonPause))
+	mux.HandleFunc("POST /daemon/stop", requireCenterProtocol(d.handleDaemonStop))
+	mux.HandleFunc("POST /daemon/interval", requireCenterProtocol(d.handleDaemonInterval))
+	mux.HandleFunc("POST /daemon/iterations", requireCenterProtocol(d.handleDaemonSetIterations))
+	mux.HandleFunc("GET /daemon/thresholds", requireCenterProtocol(d.handleDaemonGetThresholds))
+	mux.HandleFunc("POST /daemon/thresholds", requireCenterProtocol(d.handleDaemonSetThresholds))
+	mux.HandleFunc("POST /daemon/trigger", requireCenterProtocol(d.handleDaemonTrigger))
+	mux.HandleFunc("POST /daemon/match", requireCenterProtocol(d.handleDaemonMatch))
+	mux.HandleFunc("POST /daemon/kpi/aggregate", requireCenterProtocol(d.handleDaemonKPIAggregate))
+	mux.HandleFunc("POST /daemon/container/install", requireCenterProtocol(d.handleDaemonContainerInstall))
+	mux.HandleFunc("POST /daemon/containers/sync", requireCenterProtocol(d.handleDaemonContainersSync))
 	mux.HandleFunc("GET /daemon/containers", d.handleDaemonContainers)
-	mux.HandleFunc("POST /daemon/unmatch", d.handleDaemonUnmatch)
-	mux.HandleFunc("GET /daemon/match_status", d.handleDaemonMatchStatus)
+	mux.HandleFunc("POST /daemon/unmatch", requireCenterProtocol(d.handleDaemonUnmatch))
+	mux.HandleFunc("GET /daemon/match_status", requireCenterProtocol(d.handleDaemonMatchStatus))
 	mux.HandleFunc("GET /straggler/progress/{id}", d.handleProgressByID)
-	return &http.Server{Addr: fmt.Sprintf(":%d", d.cfg.Port), Handler: mux}
+	return &http.Server{Addr: fmt.Sprintf(":%d", d.cfg.Port), Handler: withDaemonProtocol(mux)}
+}
+
+// withDaemonProtocol stamps every daemon HTTP response with the protocol
+// version so a center can detect an old daemon immediately.
+func withDaemonProtocol(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protocol.Set(w.Header())
+		next.ServeHTTP(w, r)
+	})
+}
+
+// requireCenterProtocol rejects centers that do not speak this daemon's exact
+// protocol version. There is no legacy fallback.
+func requireCenterProtocol(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !protocol.Check(r.Header) {
+			http.Error(w, protocol.IncompatibleMessage(), http.StatusUpgradeRequired)
+			return
+		}
+		next(w, r)
+	}
 }
 
 // handleProgressByID returns one cycle's stage log: the in-memory live log for
@@ -100,6 +122,8 @@ func (d *Daemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 	total, failed := d.st.counts()
 
 	resp := statusResponse{
+		ProtocolVersion:   protocol.Version,
+		Role:              protocol.DaemonRole,
 		State:             state,
 		IntervalSec:       int64(interval.Seconds()),
 		CollectWait:       int64(d.cfg.CollectWait.Seconds()),
@@ -609,6 +633,8 @@ func (d *Daemon) handleDaemonMatch(w http.ResponseWriter, r *http.Request) {
 	d.SetKPIInterval(req.KPIIntervalSec)
 	writeJSON(w, map[string]any{
 		"status":                "matched",
+		"protocol_version":      protocol.Version,
+		"role":                  protocol.DaemonRole,
 		"collect_wait":          int64(d.cfg.CollectWait.Seconds()),
 		"report_eta_ms":         d.reportEtaP90(),
 		"round_token_supported": true,
@@ -646,7 +672,7 @@ func (d *Daemon) handleDaemonUnmatch(w http.ResponseWriter, r *http.Request) {
 func (d *Daemon) handleDaemonMatchStatus(w http.ResponseWriter, r *http.Request) {
 	state, center, _ := d.matchState()
 	if state != "managed" {
-		writeJSON(w, map[string]any{"state": state, "matched": false, "iterations": d.Iterations(), "report_eta_ms": d.reportEtaP90(), "round_token_supported": true})
+		writeJSON(w, map[string]any{"state": state, "matched": false, "iterations": d.Iterations(), "report_eta_ms": d.reportEtaP90(), "round_token_supported": true, "protocol_version": protocol.Version, "role": protocol.DaemonRole})
 		return
 	}
 	if d.KeyMatches(r.Header.Get("X-Match-Key")) {
@@ -658,10 +684,12 @@ func (d *Daemon) handleDaemonMatchStatus(w http.ResponseWriter, r *http.Request)
 			"iterations":            d.Iterations(),
 			"report_eta_ms":         d.reportEtaP90(),
 			"round_token_supported": true,
+			"protocol_version":      protocol.Version,
+			"role":                  protocol.DaemonRole,
 		})
 		return
 	}
-	writeJSON(w, map[string]any{"state": state, "matched": false, "other": true, "center": center, "iterations": d.Iterations(), "report_eta_ms": d.reportEtaP90(), "round_token_supported": true})
+	writeJSON(w, map[string]any{"state": state, "matched": false, "other": true, "center": center, "iterations": d.Iterations(), "report_eta_ms": d.reportEtaP90(), "round_token_supported": true, "protocol_version": protocol.Version, "role": protocol.DaemonRole})
 }
 
 func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Request) {

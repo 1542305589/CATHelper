@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 const (
@@ -20,14 +22,16 @@ const (
 
 // kpiAggregateResponse mirrors the daemon's /daemon/kpi/aggregate response.
 type kpiAggregateResponse struct {
-	Node        string                        `json:"node,omitempty"`
-	WindowSec   int64                         `json:"window_sec"`
-	WindowStart int64                         `json:"window_start"`
-	WindowEnd   int64                         `json:"window_end"`
-	SampleCount int                           `json:"sample_count"`
-	MetricNames []string                      `json:"metric_names,omitempty"`
-	Processes   []kpiProcessInfo              `json:"processes,omitempty"`
-	Vals        map[string]map[string]float64 `json:"vals"`
+	ProtocolVersion int                           `json:"protocol_version"`
+	Role            string                        `json:"role,omitempty"`
+	Node            string                        `json:"node,omitempty"`
+	WindowSec       int64                         `json:"window_sec"`
+	WindowStart     int64                         `json:"window_start"`
+	WindowEnd       int64                         `json:"window_end"`
+	SampleCount     int                           `json:"sample_count"`
+	MetricNames     []string                      `json:"metric_names,omitempty"`
+	Processes       []kpiProcessInfo              `json:"processes,omitempty"`
+	Vals            map[string]map[string]float64 `json:"vals"`
 }
 
 type kpiPullTarget struct {
@@ -398,12 +402,16 @@ func pullDaemonKPIAggregateTargetWithTimeout(baseURL, key string, windowSec int6
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Match-Key", key)
+	protocol.Set(req.Header)
 	client := &http.Client{Timeout: timeout}
 	httpResp, err := client.Do(req)
 	if err != nil {
 		return resp, err
 	}
 	defer httpResp.Body.Close()
+	if !protocol.Check(httpResp.Header) {
+		return resp, protocol.ErrIncompatible
+	}
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(io.LimitReader(httpResp.Body, 512))
 		return resp, fmt.Errorf("daemon returned %d: %s", httpResp.StatusCode, strings.TrimSpace(string(msg)))

@@ -2,12 +2,15 @@ package center
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 const nodeMatchBusiness = "__node__"
@@ -130,6 +133,10 @@ func (c *Center) handleMatchNode(w http.ResponseWriter, r *http.Request) {
 	state := daemonState(d)
 	c.mu.Unlock()
 	if state != "healthy" {
+		if state == "incompatible" {
+			http.Error(w, protocol.IncompatibleMessage(), http.StatusBadGateway)
+			return
+		}
 		http.Error(w, "node match failed", http.StatusBadGateway)
 		return
 	}
@@ -191,7 +198,35 @@ func (c *Center) syncNodeContainers(d *Daemon) {
 	}
 }
 
+// verifyDaemonProtocol performs a read-only handshake before any mutation: the
+// daemon must answer with this exact protocol header and JSON version/role.
+func verifyDaemonProtocol(d *Daemon) error {
+	st, err := daemonMatchStatus(d, "")
+	if err != nil {
+		return err
+	}
+	if st == nil || !protocol.ValidVersion(st.ProtocolVersion) || st.Role != protocol.DaemonRole {
+		return protocol.ErrIncompatible
+	}
+	return nil
+}
+
 func (c *Center) tryMatchNode(d *Daemon) {
+	if err := verifyDaemonProtocol(d); err != nil {
+		c.mu.Lock()
+		c.ensureNodesLocked()
+		if c.nodes[d.Addr()] == d {
+			if errors.Is(err, protocol.ErrIncompatible) {
+				d.matchState = "incompatible"
+				d.healthy = false
+				d.Key = ""
+			}
+			c.save()
+		}
+		c.mu.Unlock()
+		c.logf("node %s protocol check: %v", d.Addr(), err)
+		return
+	}
 	c.mu.Lock()
 	c.ensureNodesLocked()
 	if c.nodes[d.Addr()] != d {
@@ -204,10 +239,11 @@ func (c *Center) tryMatchNode(d *Daemon) {
 	c.mu.Unlock()
 
 	body := map[string]any{
-		"center_addr": c.selfURL(),
-		"key":         key,
-		"business":    nodeMatchBusiness,
-		"daemon":      d.Addr(),
+		"center_addr":      c.selfURL(),
+		"key":              key,
+		"business":         nodeMatchBusiness,
+		"daemon":           d.Addr(),
+		"protocol_version": protocol.Version,
 	}
 	resp, err := doJSON(http.MethodPost, d.BaseURL()+"/daemon/match", body, "")
 
@@ -219,9 +255,22 @@ func (c *Center) tryMatchNode(d *Daemon) {
 	}
 	if err != nil {
 		d.Key = ""
+		if errors.Is(err, protocol.ErrIncompatible) {
+			d.matchState = "incompatible"
+			d.healthy = false
+		}
 		c.save()
 		c.mu.Unlock()
 		c.logf("node %s match: %v", d.Addr(), err)
+		return
+	}
+	if pv, _ := resp["protocol_version"].(float64); !protocol.ValidVersion(int(pv)) || resp["role"] != protocol.DaemonRole {
+		d.Key = ""
+		d.matchState = "incompatible"
+		d.healthy = false
+		c.save()
+		c.mu.Unlock()
+		c.logf("node %s match: %s", d.Addr(), protocol.IncompatibleMessage())
 		return
 	}
 	cw, _ := resp["collect_wait"].(float64)
@@ -254,6 +303,12 @@ func (c *Center) applyNodeProbeLocked(p daemonProbe) bool {
 		}
 		return false
 	}
+	if !p.protocolOK {
+		d.failCount = 0
+		d.healthy = false
+		d.matchState = "incompatible"
+		return false
+	}
 	d.failCount = 0
 	d.healthy = true
 	if p.key == "" {
@@ -261,7 +316,17 @@ func (c *Center) applyNodeProbeLocked(p daemonProbe) bool {
 		return false
 	}
 	if p.stErr != nil {
+		if errors.Is(p.stErr, protocol.ErrIncompatible) {
+			d.matchState = "incompatible"
+			d.healthy = false
+			return false
+		}
 		d.matchState = ""
+		return false
+	}
+	if p.st == nil || !protocol.ValidVersion(p.st.ProtocolVersion) || p.st.Role != protocol.DaemonRole {
+		d.matchState = "incompatible"
+		d.healthy = false
 		return false
 	}
 	switch {
