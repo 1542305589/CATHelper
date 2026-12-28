@@ -41,8 +41,31 @@ func (r DockerRuntime) dockerBin() string {
 	return "docker"
 }
 
+var containerProxyEnvKeys = []string{
+	"http_proxy", "https_proxy", "no_proxy", "all_proxy",
+	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+}
+
+func dockerProxyEnvArgs() []string {
+	args := make([]string, 0, len(containerProxyEnvKeys)*2)
+	for _, key := range containerProxyEnvKeys {
+		if val, ok := os.LookupEnv(key); ok && val != "" {
+			args = append(args, "-e", key+"="+val)
+		}
+	}
+	return args
+}
+
+func dockerExecArgs(container string, command ...string) []string {
+	args := []string{"exec"}
+	args = append(args, dockerProxyEnvArgs()...)
+	args = append(args, container)
+	args = append(args, command...)
+	return args
+}
+
 func (r DockerRuntime) Exec(ctx context.Context, container string, args ...string) ([]byte, error) {
-	cmdArgs := append([]string{"exec", container}, args...)
+	cmdArgs := dockerExecArgs(container, args...)
 	out, err := exec.CommandContext(ctx, r.dockerBin(), cmdArgs...).CombinedOutput()
 	if err != nil {
 		return out, fmt.Errorf("docker exec %s %s: %w (%s)", container, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
@@ -67,7 +90,10 @@ func (r DockerRuntime) CopyTo(ctx context.Context, src, container, dst string) e
 }
 
 func (r DockerRuntime) StartDetached(ctx context.Context, container string, args ...string) error {
-	cmdArgs := append([]string{"exec", "-d", container}, args...)
+	cmdArgs := []string{"exec", "-d"}
+	cmdArgs = append(cmdArgs, dockerProxyEnvArgs()...)
+	cmdArgs = append(cmdArgs, container)
+	cmdArgs = append(cmdArgs, args...)
 	out, err := exec.CommandContext(ctx, r.dockerBin(), cmdArgs...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("docker exec -d %s %s: %w (%s)", container, strings.Join(args, " "), err, strings.TrimSpace(string(out)))

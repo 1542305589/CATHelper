@@ -130,6 +130,25 @@ func TestContainerManagerInstallFailureIsReported(t *testing.T) {
 	}
 }
 
+func TestDockerExecArgsInheritProxyEnv(t *testing.T) {
+	t.Setenv("http_proxy", "http://127.0.0.1:7890")
+	t.Setenv("https_proxy", "http://127.0.0.1:7890")
+	t.Setenv("no_proxy", "127.0.0.1,51.62.10.0/24")
+	args := dockerExecArgs("worker-a", "python3", "-m", "pip", "install", "/tmp/x.whl")
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"exec",
+		"-e http_proxy=http://127.0.0.1:7890",
+		"-e https_proxy=http://127.0.0.1:7890",
+		"-e no_proxy=127.0.0.1,51.62.10.0/24",
+		"worker-a python3 -m pip install /tmp/x.whl",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("docker exec args missing %q: %v", want, args)
+		}
+	}
+}
+
 func TestContainerManagerEnsureDynologStartsWhenMissing(t *testing.T) {
 	rt := &fakeContainerRuntime{dynoInstalled: true, dynologInstalled: true}
 	m := NewContainerManager(rt, t.TempDir(), nil)
