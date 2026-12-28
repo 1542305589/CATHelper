@@ -7,9 +7,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+const testDynologPort = 19001
 
 type fakeContainerRuntime struct {
 	dynoInstalled      bool
@@ -30,6 +33,8 @@ func (f *fakeContainerRuntime) Exec(_ context.Context, _ string, args ...string)
 	switch {
 	case len(args) >= 2 && (args[0] == "python3" || args[0] == "python") && strings.Contains(joined, "sys.version_info"):
 		return []byte("3.10\n"), nil
+	case len(args) >= 2 && (args[0] == "python3" || args[0] == "python") && strings.Contains(joined, "getsockname"):
+		return []byte(strconv.Itoa(testDynologPort) + "\n"), nil
 	case len(args) >= 2 && (args[0] == "python3" || args[0] == "python") && strings.Contains(joined, "import msmonitor"):
 		if f.msmonitorInstalled {
 			return nil, nil
@@ -67,7 +72,7 @@ func (f *fakeContainerRuntime) Exec(_ context.Context, _ string, args ...string)
 		return nil, errors.New("not running")
 	case args[0] == "sh" && strings.Contains(joined, "ps -ef"):
 		if f.dynologRunning {
-			return []byte("root 123 1 0 00:00 ? 00:00:00 /usr/local/bin/dynolog --enable-ipc-monitor --certs-dir NO_CERTS -port 1778\n"), nil
+			return []byte("root 123 1 0 00:00 ? 00:00:00 /usr/local/bin/dynolog --enable-ipc-monitor --certs-dir NO_CERTS -port " + strconv.Itoa(testDynologPort) + "\n"), nil
 		}
 		return []byte(f.psOutput), nil
 	case args[0] == "sh" && strings.Contains(joined, "tail -n"):
@@ -209,7 +214,7 @@ func TestContainerManagerEnsureDynologDoesNotSelfMatchShell(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureDynolog: %v", err)
 	}
-	if port != defaultDynologPort || len(rt.started) != 1 {
+	if port != testDynologPort || len(rt.started) != 1 {
 		t.Fatalf("self-matching ps line must not skip dynolog start: port=%d started=%v", port, rt.started)
 	}
 }
@@ -233,13 +238,13 @@ func TestContainerManagerEnsureDynologStartsWhenMissing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EnsureDynolog: %v", err)
 	}
-	if port != defaultDynologPort || len(rt.started) != 1 || !strings.Contains(rt.started[0], "dynolog --enable-ipc-monitor") {
-		t.Fatalf("port=%d started=%v", port, rt.started)
+	if port != testDynologPort || len(rt.started) != 1 || !strings.Contains(rt.started[0], "dynolog --enable-ipc-monitor") || !strings.Contains(rt.started[0], "-port "+strconv.Itoa(testDynologPort)) {
+		t.Fatalf("port=%d started=%v, want dynamic free port %d", port, rt.started, testDynologPort)
 	}
 	rt.dynologRunning = true
 	rt.started = nil
 	port, err = m.EnsureDynolog(context.Background(), "worker-a")
-	if err != nil || port != defaultDynologPort || len(rt.started) != 0 {
+	if err != nil || port != testDynologPort || len(rt.started) != 0 {
 		t.Fatalf("existing dynolog: port=%d started=%v err=%v", port, rt.started, err)
 	}
 }

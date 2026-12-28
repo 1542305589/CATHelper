@@ -146,11 +146,10 @@ func NewContainerManager(runtime ContainerRuntime, cacheDir string, logf func(fo
 		logf = func(string, ...any) {}
 	}
 	return &ContainerManager{
-		runtime:     runtime,
-		cacheDir:    cacheDir,
-		logf:        logf,
-		httpClient:  &http.Client{Timeout: 60 * time.Second},
-		dynologPort: defaultDynologPort,
+		runtime:    runtime,
+		cacheDir:   cacheDir,
+		logf:       logf,
+		httpClient: &http.Client{Timeout: 60 * time.Second},
 	}
 }
 
@@ -357,7 +356,31 @@ func (m *ContainerManager) configuredDynologPort() int {
 	if m.dynologPort > 0 {
 		return m.dynologPort
 	}
-	return defaultDynologPort
+	return 0
+}
+
+// allocateContainerDynologPort asks the kernel inside the container network
+// namespace for a free TCP port. The container may use host networking or a
+// private bridge, so allocation must happen inside the container; the same
+// port is then passed to dynolog -port and returned for dyno --port.
+func (m *ContainerManager) allocateContainerDynologPort(ctx context.Context, container string) int {
+	pythonBin, _, err := m.pythonCommand(ctx, container)
+	if err != nil {
+		m.logf("container %s dynolog free-port lookup: %v; falling back to %d", container, err, defaultDynologPort)
+		return defaultDynologPort
+	}
+	const script = `import socket; s=socket.socket(socket.AF_INET, socket.SOCK_STREAM); s.bind(("0.0.0.0", 0)); print(s.getsockname()[1]); s.close()`
+	out, err := m.runtime.Exec(ctx, container, pythonBin, "-c", script)
+	if err != nil {
+		m.logf("container %s dynolog free-port lookup: %v; falling back to %d", container, err, defaultDynologPort)
+		return defaultDynologPort
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil || port <= 0 || port > 65535 {
+		m.logf("container %s dynolog free-port lookup returned %q; falling back to %d", container, strings.TrimSpace(string(out)), defaultDynologPort)
+		return defaultDynologPort
+	}
+	return port
 }
 
 // EnsureDynolog starts the container-local dynolog collector if it is not
@@ -367,6 +390,9 @@ func (m *ContainerManager) EnsureDynolog(ctx context.Context, container string) 
 	if running, actualPort := m.findDynologProcess(ctx, container); running {
 		if actualPort <= 0 {
 			actualPort = m.configuredDynologPort()
+			if actualPort <= 0 {
+				actualPort = defaultDynologPort
+			}
 		}
 		return actualPort, nil
 	}
@@ -374,6 +400,9 @@ func (m *ContainerManager) EnsureDynolog(ctx context.Context, container string) 
 		return 0, fmt.Errorf("dynolog not installed in container %s: %w", container, err)
 	}
 	port := m.configuredDynologPort()
+	if port <= 0 {
+		port = m.allocateContainerDynologPort(ctx, container)
+	}
 	script := fmt.Sprintf("exec dynolog --enable-ipc-monitor --certs-dir NO_CERTS -port %d >%s 2>&1", port, containerDynologLog)
 	if err := m.runtime.StartDetached(ctx, container, "sh", "-c", script); err != nil {
 		return 0, err
