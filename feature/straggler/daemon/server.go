@@ -665,9 +665,6 @@ func (d *Daemon) handleDaemonMatchStatus(w http.ResponseWriter, r *http.Request)
 }
 
 func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Request) {
-	if !d.requireManagedKey(w, r) {
-		return
-	}
 	var req struct {
 		Container string `json:"container"`
 	}
@@ -702,9 +699,6 @@ func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Req
 }
 
 func (d *Daemon) handleDaemonContainersSync(w http.ResponseWriter, r *http.Request) {
-	if !d.requireManagedKey(w, r) {
-		return
-	}
 	var req struct {
 		Containers []string `json:"containers"`
 	}

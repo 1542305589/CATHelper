@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,6 +147,24 @@ func TestDockerExecArgsInheritProxyEnv(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("docker exec args missing %q: %v", want, args)
 		}
+	}
+}
+
+func TestContainerControlEndpointsDoNotRequireMatchKey(t *testing.T) {
+	d := New(Config{StateDir: t.TempDir()}, nil)
+	d.mu.Lock()
+	d.state = "managed"
+	d.centerAddr = "http://center:18080"
+	d.matchKey = "secret"
+	d.daemonID = "node:15424"
+	d.mu.Unlock()
+	rr := serveDaemon(d, http.MethodPost, "/daemon/containers/sync", `{"containers":[]}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("sync without key status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	rr = serveDaemon(d, http.MethodPost, "/daemon/container/install", `{}`, nil)
+	if rr.Code == http.StatusForbidden {
+		t.Fatalf("install without key should not be forbidden, body = %s", rr.Body.String())
 	}
 }
 
