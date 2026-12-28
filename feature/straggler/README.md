@@ -109,7 +109,6 @@ cd feature/straggler
 | `--interval` | 否 | 600 | 检测周期（秒，≥60） |
 | `--collect-wait` | 否 | 60 | dyno 触发成功后的等待秒数 |
 | `--profiler-iterations` | 否 | 3 | dyno nputrace 每轮采集迭代数（>=1 任意，无上限） |
-| `--dump-profiler-data` | 否 | 假 | debug 功能：把每轮原始 profiler 数据复制到 `daemon_results/<start>/profiler_data/`；不设保留份数、不做磁盘检查、不自动删除；仅 daemon 模式、启动时生效 |
 | `--daemon-port` | 否 | 8080 | HTTP 端口 |
 | `--cal-threshold` | 否 | 1.3 | 慢计算阈值 |
 | `--cpu-threshold` | 否 | 2.5 | 慢CPU 阈值 |
@@ -120,8 +119,7 @@ cd feature/straggler
 **启动后行为**：
 - 拉起 dynolog、启动 HTTP 服务；首个周期在 `--interval` 之后运行（想立即跑一轮用 `POST /daemon/trigger`）。
 - 配 `--kpi-dir` 时后台持续跟踪 `straggler_kpi_*.jsonl` 并保留本地原始样本与最近内存缓存；中心触发 KPI 检测时调用 `POST /daemon/kpi/aggregate`（`X-Match-Key` 鉴权，请求带权威 `window_sec`），守护进程按自己本地最新样本时间戳聚合 `[latest-window_sec, latest]` 返回，不再向中心高频上报 5s 原始点（兼容保留旧 `POST /center/kpi/{business}/{daemon}` 接口但新版本不调用）。守护进程不再暴露 Prometheus `/kpi/metrics`。
-- 每轮开始先清空并重建 `--profiler-dir`（dyno 随后写入），周期结束再删除整个目录，防止 `collect_wait` 之后才到达的数据泄漏到下一轮。开启 `--dump-profiler-data` 时，会在删除前把原始数据复制到结果目录；复制失败会保留原目录供当轮排查，下一轮开始时清掉。历史遗留的 `.stale-*` 目录启动时只会告警，不会自动删除。`--profiler-dir` 不应是挂载点。
-- `--dump-profiler-data` 是 debug 开关：不设保留份数、不做磁盘检查、不自动清理，可能很快占满磁盘；需要人工清理。开启时 `POST /daemon/stop` 不会删除 `daemon_results`，避免丢掉证据。
+- 每轮开始先清空并重建 `--profiler-dir`（dyno 随后写入），周期结束再删除整个目录，防止 `collect_wait` 之后才到达的数据泄漏到下一轮。`--profiler-dir` 不应是挂载点。
 - `Ctrl-C` / `SIGTERM` 优雅退出：停 HTTP、等当轮周期结束（≤10 分钟）、杀掉自己拉起的 dynolog。
 
 **HTTP 查询与控制**（完整接口见[四、HTTP 接口（守护进程）](#四http-接口守护进程)）：
@@ -134,7 +132,7 @@ cd feature/straggler
 | `GET /straggler/report/latest` | 最近一轮 Profiler 文本报告 |
 | `POST /daemon/pause` | 暂停（在跑周期跑完，不再排新的） |
 | `POST /daemon/trigger` | 立即补跑一轮（body 必须带 `iterations`；已有周期在跑 → 409） |
-| `POST /daemon/stop` | 优雅关闭守护进程（默认删除全部落盘结果；`--dump-profiler-data` 开启时保留 `daemon_results`） |
+| `POST /daemon/stop` | 优雅关闭守护进程（默认删除全部落盘结果） |
 
 ```bash
 curl -s localhost:8080/status | jq
@@ -326,7 +324,7 @@ CSV/JSONL 解析 → 10 秒聚合 → 空间检测(最后一点 peer 对比) →
 | `GET /straggler/op_metric/{id}/{file}` | 下载该周期 `op_metric` 原始文件（如 `global_rank_0.csv`） | — |
 | `POST /daemon/start` | 恢复运行（paused → running） | — |
 | `POST /daemon/pause` | 暂停（在跑周期跑完，不再排新的） | — |
-| `POST /daemon/stop` | 优雅关闭守护进程（停 HTTP、等周期结束、杀 dynolog；默认删除全部落盘结果，`--dump-profiler-data` 开启时保留 `daemon_results`） | — |
+| `POST /daemon/stop` | 优雅关闭守护进程（停 HTTP、等周期结束、杀 dynolog；默认删除全部落盘结果） | — |
 | `POST /daemon/interval` | 修改检测周期 | `{"interval_sec": 300}`（60–86400） |
 | `POST /daemon/iterations` | 修改守护进程自运行迭代数（托管时也可改；中心触发以中心下发为准） | `{"iterations": 3}`（>=1 任意） |
 | `GET /daemon/thresholds` | 读取当前检测阈值 | — |
@@ -545,7 +543,7 @@ daemon_results/<start>/
 运行目录另有一份最新的 `straggler_output.json`（覆盖写，与一次性模式同形状）。
 
 - 查询接口读**进程内 store**（本次会话），daemon 重启后清空，不读磁盘历史；历史无条数上限，可用 `?limit=N` 截断。
-- `POST /daemon/stop` 默认在优雅关闭后**删除整个 `daemon_results/`**；开启 `--dump-profiler-data` 时保留 `daemon_results` 并 warning，避免丢掉 profiler_data 证据。
+- `POST /daemon/stop` 默认在优雅关闭后**删除整个 `daemon_results/`**。
 
 **`--debug-output` 调试输出**（排查"某卡为什么没被判异常"时使用；不额外生成文件，直接在现有结果里展示全量）：
 - KPI：`anomaly_metrics` 对全部 11 个指标列出其 `cards`（含正常的，`abnormal` 区分），正常卡 `score` 约 1.0。

@@ -34,6 +34,9 @@ func (c *Center) detectProfilerRound(b *Business, round *ProfilerRound, startedA
 	defer c.detectMu.Unlock()
 
 	rawDir := c.profilerRawDir(b.Name, round.Token)
+	// Always delete this round's raw upload tree after detection, success or
+	// failure, so failed rounds do not accumulate .db files.
+	defer os.RemoveAll(rawDir)
 	dbFiles := findProfilerDBs(rawDir)
 	if len(dbFiles) == 0 {
 		return fmt.Errorf("no .db files uploaded for round %s", round.Token)
@@ -87,7 +90,6 @@ func (c *Center) detectProfilerRound(b *Business, round *ProfilerRound, startedA
 		roundMeta{ReportedDaemons: len(round.Targets)}, startedAt, time.Since(startedAt).Milliseconds(), len(validRanks)); err != nil {
 		return fmt.Errorf("store result: %w", err)
 	}
-	_ = os.RemoveAll(rawDir)
 	c.logf("business %s: profiler round %s detection done (%d ranks, %d cal anomalies)", b.Name, round.Token, len(validRanks), len(result["cal"]))
 	return nil
 }

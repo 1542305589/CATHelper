@@ -57,7 +57,6 @@ func main() {
 	intervalSec := 600
 	collectWait := 60
 	profilerIterations := 3
-	dumpProfilerData := false
 	profilerDir := ""
 	kpiDir := ""
 	stateDir := ""
@@ -87,10 +86,6 @@ func main() {
 			centerMode = true
 			continue
 		}
-		if arg == "--dump-profiler-data" {
-			dumpProfilerData = true
-			continue
-		}
 		parts := strings.SplitN(arg, "=", 2)
 		if len(parts) != 2 {
 			continue
@@ -99,8 +94,6 @@ func main() {
 		switch key {
 		case "--debug-output":
 			debugOutput = val == "true" || val == "1"
-		case "--dump-profiler-data":
-			dumpProfilerData = val == "true" || val == "1"
 		case "--daemon-port":
 			if parsed, err := strconv.Atoi(val); err == nil && parsed > 0 {
 				daemonPort = parsed
@@ -223,7 +216,6 @@ func main() {
 		cfg.Interval = time.Duration(intervalSec) * time.Second
 		cfg.CollectWait = time.Duration(collectWait) * time.Second
 		cfg.Iterations = profilerIterations
-		cfg.DumpProfilerData = dumpProfilerData
 		cfg.DynoBin = dynoBin
 		cfg.DynologBin = dynologBin
 		cfg.Thresholds = thresholds

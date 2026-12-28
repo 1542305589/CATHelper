@@ -3,6 +3,8 @@ package center
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +22,13 @@ func TestWaitProfilerTargetRoundPersistsFailureProgress(t *testing.T) {
 	c.mu.Lock()
 	c.biz["biz"] = b
 	c.mu.Unlock()
+	rawDir := c.profilerRawDir("biz", "r1")
+	if err := os.MkdirAll(rawDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(rawDir, "partial.db"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	started := time.Now()
 	ts := started.Format("20060102-150405")
 	b.progress.begin(1, started)
@@ -54,6 +63,40 @@ func TestWaitProfilerTargetRoundPersistsFailureProgress(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("progress lines missing failure detail: %+v", snap.Lines)
+	}
+	if _, err := os.Stat(rawDir); !os.IsNotExist(err) {
+		t.Fatalf("failed round raw upload dir was not removed: %v", err)
+	}
+}
+
+func TestCleanupStaleProfilerRawDirsKeepsResults(t *testing.T) {
+	dir := t.TempDir()
+	staleRaw := filepath.Join(dir, "biz", "1700000000000000000", "raw", "rank0.db")
+	if err := os.MkdirAll(filepath.Dir(staleRaw), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staleRaw, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resultDir := filepath.Join(dir, "biz", "20261228-150405")
+	if err := os.MkdirAll(resultDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(resultDir, "cycle.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := New(Config{DataDir: dir, Port: 1})
+	t.Cleanup(func() {
+		if c.kpi != nil {
+			_ = c.kpi.Close()
+		}
+	})
+	if _, err := os.Stat(filepath.Dir(filepath.Dir(staleRaw))); !os.IsNotExist(err) {
+		t.Fatalf("stale raw round dir was not removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(resultDir, "cycle.json")); err != nil {
+		t.Fatalf("result dir was removed: %v", err)
 	}
 }
 

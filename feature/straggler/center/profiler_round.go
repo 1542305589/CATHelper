@@ -57,6 +57,51 @@ func (c *Center) profilerRawDir(business, token string) string {
 	return filepath.Join(c.cfg.DataDir, business, token, "raw")
 }
 
+// cleanupStaleProfilerRawDirs removes raw profiler upload directories left by
+// a previous center process (crash or restart during an in-flight round).
+// Round token directories are all digits; result directories use
+// YYYYMMDD-HHMMSS timestamps and are never touched.
+func (c *Center) cleanupStaleProfilerRawDirs() {
+	bizDirs, err := os.ReadDir(c.cfg.DataDir)
+	if err != nil {
+		return
+	}
+	for _, biz := range bizDirs {
+		if !biz.IsDir() {
+			continue
+		}
+		bizPath := filepath.Join(c.cfg.DataDir, biz.Name())
+		roundDirs, err := os.ReadDir(bizPath)
+		if err != nil {
+			continue
+		}
+		for _, rd := range roundDirs {
+			if !rd.IsDir() || !allDigits(rd.Name()) {
+				continue
+			}
+			roundPath := filepath.Join(bizPath, rd.Name())
+			if _, err := os.Stat(filepath.Join(roundPath, "raw")); err != nil {
+				continue
+			}
+			if err := os.RemoveAll(roundPath); err != nil {
+				c.logf("cleanup stale profiler raw dir %s: %v", roundPath, err)
+			}
+		}
+	}
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *Center) ensureProfilerRoundLocked(business, token string, targets []BusinessTarget, startedAt time.Time) *ProfilerRound {
 	if c.profilerRounds == nil {
 		c.profilerRounds = make(map[string]*ProfilerRound)

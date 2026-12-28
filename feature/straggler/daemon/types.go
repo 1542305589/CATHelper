@@ -14,19 +14,18 @@ import (
 
 // Config holds the daemon's run-time configuration (the --daemon CLI flags).
 type Config struct {
-	ProfilerDir      string            // profiler 采集落盘根目录（--profiler-dir=，必填；传给 dyno 的 --log-file）
-	KpiDir           string            // KPI 原始样本目录（--kpi-dir=，可选；仅转发给中心，不在守护进程本地检测）
-	Interval         time.Duration     // 循环周期，默认 600s
-	Port             int               // HTTP 端口，默认 8080
-	CollectWait      time.Duration     // dyno 触发成功后的等待秒数，默认 60s
-	Iterations       int               // dyno nputrace 采集迭代数（--profiler-iterations=，默认 3，>=1 任意）
-	DynoBin          string            // dyno 可执行路径（build.sh 用 .deb 装到系统，启动时 PATH 解析）
-	DynologBin       string            // dynolog 可执行路径（build.sh 用 .deb 装到系统，启动时 PATH 解析）
-	Thresholds       config.Thresholds // independent detection thresholds (per-daemon, adjustable at runtime)
-	DebugOutput      bool              // --debug-output：结果含所有正常卡的诊断分
-	DumpProfilerData bool              // --dump-profiler-data：把原始 profiler 数据复制到每轮结果目录
-	StateDir         string            // host daemon persistent node state directory (empty = no persistence)
-	InstallCacheDir  string            // host cache for container install packages (default ./daemon_install_cache)
+	ProfilerDir     string            // profiler 采集落盘根目录（--profiler-dir=，必填；传给 dyno 的 --log-file）
+	KpiDir          string            // KPI 原始样本目录（--kpi-dir=，可选；仅转发给中心，不在守护进程本地检测）
+	Interval        time.Duration     // 循环周期，默认 600s
+	Port            int               // HTTP 端口，默认 8080
+	CollectWait     time.Duration     // dyno 触发成功后的等待秒数，默认 60s
+	Iterations      int               // dyno nputrace 采集迭代数（--profiler-iterations=，默认 3，>=1 任意）
+	DynoBin         string            // dyno 可执行路径（build.sh 用 .deb 装到系统，启动时 PATH 解析）
+	DynologBin      string            // dynolog 可执行路径（build.sh 用 .deb 装到系统，启动时 PATH 解析）
+	Thresholds      config.Thresholds // independent detection thresholds (per-daemon, adjustable at runtime)
+	DebugOutput     bool              // --debug-output：结果含所有正常卡的诊断分
+	StateDir        string            // host daemon persistent node state directory (empty = no persistence)
+	InstallCacheDir string            // host cache for container install packages (default ./daemon_install_cache)
 }
 
 // DefaultConfig returns a Config with sensible defaults (CLI overrides).
@@ -67,12 +66,6 @@ type CycleResult struct {
 	ReportReason   string            `json:"report_reason,omitempty"`
 	ReportStage    string            `json:"report_stage,omitempty"`
 	Error          string            `json:"error,omitempty"`
-
-	DumpProfilerData        bool   `json:"dump_profiler_data"`
-	ProfilerDataStatus      string `json:"profiler_data_status"`
-	ProfilerDataBytes       int64  `json:"profiler_data_bytes"`
-	ProfilerDataSourceBytes int64  `json:"profiler_data_source_bytes"`
-	ProfilerDataError       string `json:"profiler_data_error"`
 }
 
 // dynoResponse is the JSON snippet embedded in the dyno trigger command's
@@ -142,11 +135,6 @@ type statusResponse struct {
 	CyclesFailed      int               `json:"cycles_failed"`
 	LastCycle         *cycleSummary     `json:"last_cycle,omitempty"`
 	NextRunAt         *time.Time        `json:"next_run_at,omitempty"`
-
-	DumpProfilerData           bool   `json:"dump_profiler_data"`
-	LastDumpProfilerDataStatus string `json:"last_dump_profiler_data_status,omitempty"`
-	LastDumpProfilerDataBytes  int64  `json:"last_dump_profiler_data_bytes"`
-	LastDumpProfilerDataError  string `json:"last_dump_profiler_data_error,omitempty"`
 }
 
 // cycleSummary is the compact per-cycle entry served by /status and /history

@@ -65,25 +65,6 @@ func (s *store) list() []*CycleResult {
 	return out
 }
 
-// setProfilerData updates the stored cycle's profiler-data fields under the
-// store lock. Readers receive snapshots, so post-publish updates are safe.
-func (s *store) setProfilerData(id int, res profilerDataResult) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i := len(s.cycles) - 1; i >= 0; i-- {
-		if s.cycles[i].ID != id {
-			continue
-		}
-		c := s.cycles[i]
-		c.DumpProfilerData = res.Dump
-		c.ProfilerDataStatus = res.Status
-		c.ProfilerDataBytes = res.Bytes
-		c.ProfilerDataSourceBytes = res.SourceBytes
-		c.ProfilerDataError = res.Error
-		return
-	}
-}
-
 // counts returns (total, failed) cycles for this session.
 func (s *store) counts() (total, failed int) {
 	s.mu.Lock()

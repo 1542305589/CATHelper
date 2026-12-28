@@ -162,11 +162,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 	}
 
-	if d.cfg.DumpProfilerData {
-		d.logf("dump profiler data enabled: copy each cycle to daemon_results/<start>/profiler_data (no retention, no disk check)")
-		warnStaleProfilerDirs(d.cfg.ProfilerDir, d.logf)
-	}
-
 	// Host daemon mode never self-schedules profiler detection cycles. It only
 	// serves HTTP (KPI aggregation/container management) and resumes the reverse
 	// heartbeat if persistent node match state was loaded from disk.
@@ -265,12 +260,6 @@ func (d *Daemon) queuePending(iterations int, roundToken string, reportTimeoutSe
 // CycleResult (success or error) into the store.
 func (d *Daemon) runCycle(id, iterations int, roundToken string) {
 	cr := &CycleResult{ID: id, StartedAt: time.Now(), Iterations: iterations, RoundToken: roundToken}
-	cr.DumpProfilerData = d.cfg.DumpProfilerData
-	if d.cfg.DumpProfilerData {
-		cr.ProfilerDataStatus = "pending"
-	} else {
-		cr.ProfilerDataStatus = "disabled"
-	}
 	d.progress.begin(id)
 	// This cycle's analysed results (combined JSON, meta, report) are written
 	// to ./daemon_results/<start>/ — OUTSIDE the --profiler-dir root — and
@@ -415,8 +404,6 @@ func (d *Daemon) runCycle(id, iterations int, roundToken string) {
 		return
 	}
 	cr.JSONPath = jsonPath
-	// daemon_meta.json is written by finishCycle before cleanup, then
-	// overwritten with the profiler_data result after the copy.
 	// Running-dir copy of the latest combined result (same shape as one-shot).
 	if err := copyFile(jsonPath, filepath.Join(".", "straggler_output.json")); err != nil {
 		d.logf("copy result to run dir: %v", err)
@@ -492,14 +479,10 @@ func (d *Daemon) finishCycle(cr *CycleResult) {
 	}
 }
 
-// removeResultsOnStop deletes daemon_results on Stop unless a dump is enabled
-// (debug evidence must survive) or a cycle is still in flight.
+// removeResultsOnStop deletes daemon_results on Stop unless a cycle is still in
+// flight.
 func (d *Daemon) removeResultsOnStop(stillInFlight bool) {
 	if !d.removeResults {
-		return
-	}
-	if d.cfg.DumpProfilerData {
-		d.logf("preserving daemon_results because --dump-profiler-data is enabled; remove manually when done")
 		return
 	}
 	if stillInFlight {
@@ -1170,23 +1153,6 @@ func copyDir(src, dst string) error {
 // untouched; RemoveAll on a missing root is a no-op, so this is safe even when
 // the trigger never created a dump. Failures are logged, never fatal.
 func (d *Daemon) cleanupDump(cr *CycleResult) {
-	res := d.applyProfilerDataPolicy(cr)
-	d.st.setProfilerData(cr.ID, res)
-	if cr.DumpDir != "" {
-		if meta := d.st.get(cr.ID); meta != nil {
-			if err := os.MkdirAll(cr.DumpDir, 0o755); err == nil {
-				if err := writeMeta(cr.DumpDir, meta); err != nil {
-					d.logf("cycle %d update daemon_meta.json: %v", cr.ID, err)
-				}
-			}
-		}
-	}
-	// A failed copy keeps the raw root for the operator to inspect; the next
-	// cycle clears it as its first action.
-	if res.KeepDump {
-		d.logf("cycle %d kept raw profiler dump for diagnosis: %s", cr.ID, d.cfg.ProfilerDir)
-		return
-	}
 	if _, err := os.Stat(d.cfg.ProfilerDir); err != nil {
 		return // nothing was written this cycle; nothing to clean
 	}

@@ -56,6 +56,7 @@ func New(cfg Config) *Center {
 	// Ensure the data dir exists at startup (created lazily if absent), so a
 	// fresh --center-data-dir is ready before the first CRUD / result write.
 	_ = os.MkdirAll(c.cfg.DataDir, 0o755)
+	c.cleanupStaleProfilerRawDirs()
 	if ks, err := newKPIStore(filepath.Join(c.cfg.DataDir, "kpi.db"), c.logf); err != nil {
 		c.logf("KPI store disabled: %v", err)
 	} else {

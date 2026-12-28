@@ -2,6 +2,7 @@ package center
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -125,6 +126,10 @@ func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, trig
 			reportedFailed = failedDetails
 		}
 		err = fmt.Errorf("profiler round incomplete: failed=%v missing=%v", reportedFailed, missing)
+	}
+	if err != nil {
+		// Partial uploads from an incomplete/failed round must not accumulate.
+		_ = os.RemoveAll(c.profilerRawDir(b.Name, round.Token))
 	}
 
 	c.mu.Lock()
