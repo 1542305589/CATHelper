@@ -151,7 +151,7 @@ func (c *Center) load() {
 				b.Thresholds = b.Thresholds.Normalized()
 			}
 			b.progress = newProgressLog()
-			minInterval := int64(c.reportTimeoutLocked(b, b.Daemons) + businessPostProcessSec)
+			minInterval := int64(c.reportTimeoutLocked(b, c.healthyBusinessDaemonsLocked(b)) + businessPostProcessSec)
 			if b.IntervalSec > 0 && b.IntervalSec < minInterval {
 				c.logf("business %s: interval_sec %d below current minimum %d; keeping (grandfather)", b.Name, b.IntervalSec, minInterval)
 			}

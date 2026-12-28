@@ -153,7 +153,8 @@ func (c *Center) statusViewLocked() []businessStatus {
 // businessStatusOfLocked builds the web-safe status view for one business
 // (never exposing the daemons' match keys).
 func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
-	healthy := healthyDaemons(b.Daemons)
+	allDaemons := c.businessDaemonsLocked(b)
+	healthy := c.healthyBusinessDaemonsLocked(b)
 	timeout := c.reportTimeoutLocked(b, healthy)
 	minInterval := int64(timeout + businessPostProcessSec)
 	warning := ""
@@ -184,13 +185,13 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 		VLLMMetrics:            b.VLLMMetrics,
 		Thresholds:             b.Thresholds,
 		DefaultThresholds:      config.DefaultThresholds(),
-		Daemons:                make([]daemonStatus, 0, len(b.Daemons)),
+		Daemons:                make([]daemonStatus, 0, len(allDaemons)),
 		Targets:                append([]BusinessTarget(nil), b.Targets...),
 	}
 	if !b.NextTrigger.IsZero() {
 		bs.NextTrigger = b.NextTrigger.Format(time.RFC3339)
 	}
-	for _, d := range b.Daemons {
+	for _, d := range allDaemons {
 		bs.Daemons = append(bs.Daemons, daemonStatus{
 			IP: d.IP, Port: d.Port, State: daemonState(d), CollectWait: d.collectWait,
 			Iterations: d.reportedIterations, ReportEtaMs: c.daemonReportEtaLocked(d),
@@ -785,7 +786,7 @@ func (c *Center) handleBusinessInterval(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "business not found", http.StatusNotFound)
 		return
 	}
-	minInterval := int64(c.reportTimeoutLocked(b, healthyDaemons(b.Daemons)) + businessPostProcessSec)
+	minInterval := int64(c.reportTimeoutLocked(b, c.healthyBusinessDaemonsLocked(b)) + businessPostProcessSec)
 	if req.IntervalSec < minInterval {
 		http.Error(w, fmt.Sprintf("interval_sec %d below minimum %d (report_timeout + 120s)", req.IntervalSec, minInterval), http.StatusBadRequest)
 		return

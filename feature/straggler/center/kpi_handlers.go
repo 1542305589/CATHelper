@@ -121,16 +121,7 @@ func filterVLLMProcesses(processes []kpiProcessInfo) []kpiProcessInfo {
 func (c *Center) businessHasHealthyDaemon(name string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	b := c.biz[name]
-	if b == nil {
-		return false
-	}
-	for _, d := range b.Daemons {
-		if d.matchState == "healthy" || d.healthy {
-			return true
-		}
-	}
-	return false
+	return len(c.healthyBusinessDaemonsLocked(c.biz[name])) > 0
 }
 
 // handleBusinessKPIFilterGet returns the stored card allowlists and selected

@@ -173,14 +173,59 @@ func (c *Center) scheduleLoop() {
 	}
 }
 
-// businessReadyLocked reports whether every daemon is healthy & matched (a
-// frozen business is skipped until the user reconnects/removes the bad daemon).
+// businessDaemonsLocked returns the node daemons backing a business: target
+// businesses resolve their unique target nodes from the center registry, while
+// legacy businesses keep their embedded daemon list. Caller holds c.mu.
+func (c *Center) businessDaemonsLocked(b *Business) []*Daemon {
+	if b == nil {
+		return nil
+	}
+	if len(b.Targets) > 0 && len(b.Daemons) == 0 {
+		seen := make(map[string]bool)
+		out := make([]*Daemon, 0, len(b.Targets))
+		for _, t := range b.Targets {
+			if d := c.nodes[t.NodeAddr]; d != nil && !seen[t.NodeAddr] {
+				seen[t.NodeAddr] = true
+				out = append(out, d)
+			}
+		}
+		return out
+	}
+	return b.Daemons
+}
+
+func (c *Center) healthyBusinessDaemonsLocked(b *Business) []*Daemon {
+	all := c.businessDaemonsLocked(b)
+	out := make([]*Daemon, 0, len(all))
+	for _, d := range all {
+		if d.matchState == "healthy" || d.healthy {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// businessReadyLocked reports whether every daemon/target node is healthy &
+// matched (a frozen business is skipped until the user reconnects/removes the
+// bad daemon).
 func (c *Center) businessReadyLocked(b *Business) bool {
+	if b == nil {
+		return false
+	}
+	if len(b.Targets) > 0 && len(b.Daemons) == 0 {
+		for _, t := range b.Targets {
+			d := c.nodes[t.NodeAddr]
+			if d == nil || (d.matchState != "healthy" && !d.healthy) {
+				return false
+			}
+		}
+		return true
+	}
 	if len(b.Daemons) == 0 {
 		return false
 	}
 	for _, d := range b.Daemons {
-		if d.matchState != "healthy" {
+		if d.matchState != "healthy" && !d.healthy {
 			return false
 		}
 	}

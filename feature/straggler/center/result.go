@@ -119,7 +119,7 @@ func (c *Center) cycleInfos(name string) []cycleInfo {
 	inflightTimeout := 0
 	if b := c.biz[name]; b != nil {
 		inflightIterations = businessIterations(b)
-		inflightTimeout = c.reportTimeoutLocked(b, healthyDaemons(b.Daemons))
+		inflightTimeout = c.reportTimeoutLocked(b, c.healthyBusinessDaemonsLocked(b))
 		if b.progress != nil {
 			snap = b.progress.snapshot()
 			haveProgress = true
