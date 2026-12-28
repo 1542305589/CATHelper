@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -173,6 +174,15 @@ func TestContainerControlEndpointsDoNotRequireMatchKey(t *testing.T) {
 	rr = serveDaemon(d, http.MethodPost, "/daemon/container/install", `{}`, nil)
 	if rr.Code == http.StatusForbidden {
 		t.Fatalf("install without key should not be forbidden, body = %s", rr.Body.String())
+	}
+
+	// An already-open old console page may call local controls without the
+	// protocol header; local container controls must still work.
+	req := httptest.NewRequest(http.MethodPost, "/daemon/containers/sync", strings.NewReader(`{"containers":[]}`))
+	rec := httptest.NewRecorder()
+	d.httpServer().Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("local sync without protocol header status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
 	}
 }
 
