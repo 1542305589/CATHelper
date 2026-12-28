@@ -111,17 +111,36 @@ func (d *Daemon) probeManagedContainers(ctx context.Context) {
 	d.containersMu.Unlock()
 	sort.Strings(names)
 	for _, name := range names {
-		d.probeManagedContainer(ctx, name)
+		d.ensureManagedContainer(ctx, name)
 	}
 }
 
-func (d *Daemon) probeManagedContainer(parent context.Context, container string) {
+// ensureManagedContainer checks a center-bound container and, when environment
+// tooling is missing, installs dyno/dynolog/msmonitor and starts dynolog.
+func (d *Daemon) ensureManagedContainer(parent context.Context, container string) {
 	if d.containerMgr == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	d.containersMu.Lock()
+	if d.managedContainers[container] {
+		caps := d.containers[container]
+		caps.Container = container
+		caps.Checked = false
+		caps.Error = ""
+		d.containers[container] = caps
+	}
+	d.containersMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(parent, 10*time.Minute)
 	defer cancel()
-	caps, err := d.containerMgr.CheckContainer(ctx, container)
+	caps, err := d.containerMgr.EnsureContainer(ctx, container)
+	if err == nil {
+		port, dynErr := d.containerMgr.EnsureDynolog(ctx, container)
+		caps.DynologPort = port
+		if dynErr != nil {
+			err = dynErr
+		}
+	}
 	caps.Checked = true
 	if err != nil {
 		caps.Error = err.Error()
