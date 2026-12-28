@@ -59,6 +59,7 @@ func main() {
 	profilerIterations := 3
 	profilerDir := ""
 	kpiDir := ""
+	snapshotDir := "/modeldata/cm-snapshot"
 	stateDir := ""
 	installCacheDir := ""
 
@@ -126,6 +127,8 @@ func main() {
 			installCacheDir = val
 		case "--kpi-dir":
 			kpiDir = val
+		case "--snapshot-dir":
+			snapshotDir = val
 		case "--center-port":
 			if parsed, err := strconv.Atoi(val); err == nil && parsed > 0 {
 				centerPort = parsed
@@ -209,6 +212,7 @@ func main() {
 
 		cfg := daemon.DefaultConfig()
 		cfg.ProfilerDir = profilerDir
+		cfg.SnapshotDir = snapshotDir
 		cfg.KpiDir = kpiDir
 		cfg.StateDir = stateDir
 		cfg.InstallCacheDir = installCacheDir

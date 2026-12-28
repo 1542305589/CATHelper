@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>性能测试</title>
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --border:#e2e4e8; --text:#1f2328; --muted:#6b7280; --primary:#2563eb; --green:#16a34a; --red:#dc2626; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); }
+  header { background:var(--card); border-bottom:1px solid var(--border); padding:12px 20px; display:flex; align-items:center; gap:12px; }
+  header h1 { font-size:16px; margin:0; }
+  .back { color:var(--primary); text-decoration:none; font-size:12px; }
+  .wrap { max-width:1200px; margin:0 auto; padding:16px 20px; display:flex; flex-direction:column; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; }
+  .card > h2 { font-size:13px; margin:0; padding:10px 14px; border-bottom:1px solid var(--border); font-weight:600; }
+  .body { padding:12px 14px; overflow:auto; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:7px 9px; border-bottom:1px solid var(--border); white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; }
+  .muted { color:var(--muted); font-size:12px; }
+  button { border:1px solid var(--border); background:var(--card); padding:6px 12px; border-radius:7px; font-size:12px; cursor:pointer; }
+  button:hover { border-color:var(--primary); color:var(--primary); }
+  button.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  label { font-size:13px; display:inline-flex; align-items:center; gap:4px; margin-right:12px; }
+  input[type=number] { border:1px solid var(--border); border-radius:7px; padding:4px 8px; width:90px; font-size:13px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .slow { color:var(--red); font-weight:600; }
+  iframe { width:100%; height:70vh; border:1px solid var(--border); border-radius:8px; background:#fff; }
+  .toast { position:fixed; bottom:20px; right:20px; background:#111827; color:#fff; padding:10px 16px; border-radius:8px; opacity:0; transition:all .2s; pointer-events:none; }
+</style>
+</head>
+<body>
+<header>
+  <a class="back" href="#" id="backLink">← 返回业务控制台</a>
+  <h1 id="title">性能测试</h1>
+  <span class="muted" id="bizName"></span>
+</header>
+<div class="wrap">
+  <div class="card">
+    <h2>测试项目</h2>
+    <div class="body">
+      <div id="tests" class="row"></div>
+      <div class="row" style="margin-top:10px">
+        <label>MatMul dtype
+          <select id="matmulDtype">
+            <option value="fp16" selected>FP16</option>
+            <option value="bf16">BF16</option>
+            <option value="fp32">FP32</option>
+          </select>
+        </label>
+        <label>Sin dtype
+          <select id="sinDtype">
+            <option value="fp32" selected>FP32</option>
+            <option value="bf16">BF16</option>
+            <option value="fp16">FP16</option>
+          </select>
+        </label>
+        <label>MatMul size <input id="matmulSize" type="number" value="8192"></label>
+        <label>Sin elements <input id="sinElements" type="number" value="67108864"></label>
+        <label>Copy MB <input id="copySizeMB" type="number" value="256"></label>
+        <label>DMI bytes <input id="dmiSizeBytes" type="number" value="268435456"></label>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary" id="btnRun" onclick="runTests()">开始压测</button>
+        <button onclick="loadLatest()">加载最近结果</button>
+        <button onclick="loadReport()">刷新报告</button>
+        <span class="muted" id="status"></span>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>跨节点汇总</h2>
+    <div class="body" id="summaryBody"><div class="muted">暂无数据</div></div>
+  </div>
+  <div class="card">
+    <h2>分析报告</h2>
+    <div class="body">
+      <iframe id="reportFrame" src="about:blank"></iframe>
+    </div>
+  </div>
+</div>
+<div id="toast" class="toast"></div>
+<script>
+const $ = id => document.getElementById(id);
+const parts = location.pathname.split('/');
+const BIZ = decodeURIComponent(parts[3] || '');
+$('bizName').textContent = BIZ;
+$('backLink').href = '/center/business/' + encodeURIComponent(BIZ) + '/console';
+document.title = '性能测试 · ' + BIZ;
+
+const CATALOG = [
+  ['matmul','MatMul','计算类','AICore（Cube）算力','profiler','FP16 矩阵相乘 2*M*N*K / kernel Duration'],
+  ['sin','Sin','计算类','AIVector 算力','profiler','FP32 向量 sin，aiv_vector_fops / Duration'],
+  ['roce','hccn_tool roce_test','网络类','RoCE 带宽','hccn_tool','hccn_tool -roce_test ib_send_bw 跨节点'],
+  ['hccs_cross','HCCS 跨机','网络类','HCCS 带宽（跨机）','mpirun+ascend-dmi','A3 超节点 mpirun+ascend-dmi --bw -t p2p --sp 2'],
+  ['h2d','H2D','IO类','H2D 带宽（PCIe 带宽）','ascend-dmi','Host 内存 → Device HBM'],
+  ['d2h','D2H','IO类','D2H 带宽（PCIe 带宽）','ascend-dmi','Device HBM → Host 内存'],
+  ['d2d_same','D2D 同 Device','IO类','D2D 带宽（HBM 带宽）','profiler','Device HBM → 同 Device HBM（MEMCPY_ASYNC）'],
+  ['d2d_cross','D2D 跨 Device','IO类','HCCS 带宽（机内）/ SIO 带宽（A3）','ascend-dmi','Device HBM → 跨 Device HBM'],
+];
+$('tests').innerHTML = CATALOG.map(t =>
+  `<label title="${t[5]}"><input type="checkbox" class="testCb" value="${t[0]}" checked>${t[1]}（${t[2]}·${t[3]}）</label>`
+).join('');
+
+function toast(msg) {
+  const el = $('toast'); el.textContent = msg; el.style.opacity = 1;
+  setTimeout(() => { el.style.opacity = 0; }, 3000);
+}
+function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function selectedTests() {
+  return [...document.querySelectorAll('.testCb:checked')].map(x => x.value);
+}
+let perfPollTimer = null;
+async function checkPerfStatus() {
+  try {
+    const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/status`);
+    if (!resp.ok) return;
+    const st = await resp.json();
+    if (st.running) {
+      $('btnRun').disabled = true;
+      $('status').textContent = '压测进行中…' + (st.started_at ? '（开始于 ' + st.started_at + '）' : '');
+      if (!perfPollTimer) {
+        perfPollTimer = setInterval(async () => {
+          try {
+            const r2 = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/status`);
+            const st2 = await r2.json();
+            if (!st2.running) {
+              clearInterval(perfPollTimer);
+              perfPollTimer = null;
+              $('btnRun').disabled = false;
+              $('status').textContent = '';
+              await loadLatest();
+              loadReport();
+              toast('压测完成');
+            }
+          } catch (e) {}
+        }, 2000);
+      }
+    } else if (!perfPollTimer) {
+      $('btnRun').disabled = false;
+      if ($('status').textContent.startsWith('压测进行中')) $('status').textContent = '';
+    }
+  } catch (e) {}
+}
+async function runTests() {
+  const tests = selectedTests();
+  if (!tests.length) { toast('请至少选择一个测试项目'); return; }
+  $('btnRun').disabled = true;
+  $('status').textContent = '压测中（多节点采集/计算可能需要几十秒）…';
+  let alreadyRunning = false;
+  try {
+    const body = {
+      tests,
+      matmul_dtype: $('matmulDtype') ? $('matmulDtype').value : 'fp16',
+      sin_dtype: $('sinDtype') ? $('sinDtype').value : 'fp32',
+      matmul_size: Number($('matmulSize').value),
+      sin_elements: Number($('sinElements').value),
+      copy_size_mb: Number($('copySizeMB').value),
+      dmi_size_bytes: Number($('dmiSizeBytes').value),
+    };
+    const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/run`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+    });
+    if (!resp.ok) {
+      if (resp.status === 409) {
+        alreadyRunning = true;
+        toast('压测已在进行中');
+        await checkPerfStatus();
+        return;
+      }
+      toast('压测失败: ' + await resp.text());
+      return;
+    }
+    const round = await resp.json();
+    renderRound(round);
+    toast('压测完成: ' + round.id);
+  } catch (e) {
+    toast('压测失败: ' + e);
+  } finally {
+    if (!alreadyRunning) {
+      $('btnRun').disabled = false;
+      $('status').textContent = '';
+    }
+  }
+}
+function renderRound(round) {
+  const sums = round.summary || [];
+  if (!sums.length) { $('summaryBody').innerHTML = '<div class="muted">暂无数据</div>'; }
+  else {
+    $('summaryBody').innerHTML = `<table><thead><tr>
+      <th>类别</th><th>测试</th><th>部件</th><th>数据来源</th><th>节点数</th><th>有效样本数</th><th>均值</th><th>中位数</th><th>最小</th><th>最大</th><th>标准差</th><th>慢节点</th>
+    </tr></thead><tbody>` + sums.map(s => `<tr>
+      <td>${esc(s.category)}</td><td><b>${esc(s.name)}</b></td><td>${esc(s.component)}</td>
+      <td>${esc(s.data_source)}</td><td>${s.nodes}</td><td>${s.ok}</td><td>${s.mean}</td><td>${s.median}</td>
+      <td>${s.min}</td><td>${s.max}</td><td>${s.stddev}</td>
+      <td class="${s.slow_nodes && s.slow_nodes.length ? 'slow' : ''}">${s.slow_nodes && s.slow_nodes.length ? esc(s.slow_nodes.join('；')) : '无'}</td>
+    </tr>`).join('') + `</tbody></table>`;
+  }
+  if (round.id) {
+    $('reportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(round.id)}&t=${Date.now()}`;
+  }
+}
+async function loadLatest() {
+  const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/results`);
+  if (!resp.ok) { toast('暂无历史结果'); return; }
+  renderRound(await resp.json());
+}
+async function loadReport() {
+  $('reportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?t=${Date.now()}`;
+}
+loadLatest();
+checkPerfStatus();
+</script>
+</body>
+</html>

@@ -87,6 +87,7 @@
 <header>
   <a class="back" href="/">← 返回业务列表</a>
   <h1 id="title">业务控制台</h1>
+  <a class="back" id="perfLink" href="#">性能测试</a>
   <span class="refresh">每 5s 自动刷新</span>
 </header>
 
@@ -126,6 +127,17 @@
           <dt>最小业务周期</dt><dd id="vMinInterval">—</dd>
           <dt>周期校验</dt><dd id="vIntervalWarning">—</dd>
         </dl>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>性能测试</h2>
+      <div class="body">
+        <div class="controls">
+          <button class="primary" id="btnPerfRun" onclick="runPerfFromBiz()">开始压测</button>
+          <button onclick="location.href='/center/business/'+encodeURIComponent(BIZ)+'/perf'">打开性能测试页面</button>
+        </div>
+        <div class="muted" id="perfRunStatus" style="margin-top:6px;font-size:11px;">多节点 MatMul / Sin / H2D / D2H / D2D / RoCE 压测，完成后自动打开分析报告。</div>
       </div>
     </div>
 
@@ -298,6 +310,7 @@
 const $ = id => document.getElementById(id);
 const parts = location.pathname.split('/');
 const BIZ = decodeURIComponent(parts[3] || '');
+if ($('perfLink')) $('perfLink').href = '/center/business/' + encodeURIComponent(BIZ) + '/perf';
 let selectedTs = null;
 let selectedRunning = false;
 let latestThresholds = {};
@@ -307,6 +320,25 @@ let latestProfilerCycles = [];
 let latestKPIIntervalSec = 60;
 let latestMinIntervalSec = 300;
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+async function runPerfFromBiz() {
+  const st = $('perfRunStatus');
+  if (!confirm('将对业务内所有已匹配节点执行性能测试，是否继续？')) return;
+  st.textContent = '压测中（采集/计算可能需要几十秒）…';
+  $('btnPerfRun').disabled = true;
+  try {
+    const resp = await fetch('/center/business/' + encodeURIComponent(BIZ) + '/perf/run', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    if (!resp.ok) { st.textContent = '压测失败: ' + await resp.text(); return; }
+    const r = await resp.json();
+    location.href = '/center/business/' + encodeURIComponent(BIZ) + '/perf?id=' + encodeURIComponent(r.id);
+  } catch (e) {
+    st.textContent = '压测失败: ' + e;
+  } finally {
+    $('btnPerfRun').disabled = false;
+  }
+}
 
 function stateLabel(s) {
   return {healthy:'已匹配', unmatched:'未匹配', other:'已和其他中心匹配', report_failed:'上报失败', reported_failed:'上报失败', disconnected:'断连'}[s] || s;

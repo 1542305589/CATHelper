@@ -15,6 +15,7 @@ import (
 // Config holds the daemon's run-time configuration (the --daemon CLI flags).
 type Config struct {
 	ProfilerDir     string            // profiler 采集落盘根目录（--profiler-dir=，必填；传给 dyno 的 --log-file）
+	SnapshotDir     string            // CATMonitor 健康快照目录（--snapshot-dir=，默认 /modeldata/cm-snapshot）
 	KpiDir          string            // KPI 原始样本目录（--kpi-dir=，可选；仅转发给中心，不在守护进程本地检测）
 	Interval        time.Duration     // 循环周期，默认 600s
 	Port            int               // HTTP 端口，默认 8080
@@ -31,6 +32,7 @@ type Config struct {
 // DefaultConfig returns a Config with sensible defaults (CLI overrides).
 func DefaultConfig() Config {
 	return Config{
+		SnapshotDir: "/modeldata/cm-snapshot",
 		Interval:    10 * time.Minute,
 		Port:        8080,
 		CollectWait: 60 * time.Second,

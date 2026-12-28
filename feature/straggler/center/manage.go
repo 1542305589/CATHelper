@@ -1113,6 +1113,9 @@ func (c *Center) writeFailedCycle(b *Business, startedAt time.Time, durationMs i
 // ---------------------------------------------------------------------------
 
 func (c *Center) selfURL() string {
+	if v := os.Getenv("CENTER_ADVERTISE_ADDR"); v != "" {
+		return v
+	}
 	return fmt.Sprintf("http://127.0.0.1:%d", c.cfg.Port)
 }
 
