@@ -165,9 +165,9 @@ func (m *ContainerManager) pythonCommand(ctx context.Context, container string) 
 
 func (m *ContainerManager) probe(ctx context.Context, container string) (ContainerCapabilities, error) {
 	caps := ContainerCapabilities{Container: container}
-	_, err := m.runtime.Exec(ctx, container, "dyno", "--help")
+	_, err := m.runtime.Exec(ctx, container, "sh", "-c", "command -v dyno >/dev/null 2>&1")
 	caps.DynoOK = err == nil
-	_, err = m.runtime.Exec(ctx, container, "dynolog", "--help")
+	_, err = m.runtime.Exec(ctx, container, "sh", "-c", "command -v dynolog >/dev/null 2>&1")
 	caps.DynologOK = err == nil
 	pythonBin, pyVer, err := m.pythonCommand(ctx, container)
 	if err != nil {
@@ -320,7 +320,7 @@ func (m *ContainerManager) EnsureDynolog(ctx context.Context, container string) 
 	if _, err := m.runtime.Exec(ctx, container, "sh", "-c", "pgrep -f '"+dynologCmdPattern+"' >/dev/null 2>&1"); err == nil {
 		return m.dynologPort, nil
 	}
-	if _, err := m.runtime.Exec(ctx, container, "dynolog", "--help"); err != nil {
+	if _, err := m.runtime.Exec(ctx, container, "sh", "-c", "command -v dynolog >/dev/null 2>&1"); err != nil {
 		return 0, fmt.Errorf("dynolog not installed in container %s: %w", container, err)
 	}
 	port := m.dynologPort

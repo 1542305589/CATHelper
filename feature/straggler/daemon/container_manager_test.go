@@ -37,9 +37,17 @@ func (f *fakeContainerRuntime) Exec(_ context.Context, _ string, args ...string)
 			return []byte("dyno help"), nil
 		}
 		return nil, errors.New("dyno missing")
-	case len(args) >= 2 && args[0] == "dynolog" && strings.Contains(joined, "--help"):
+	case len(args) >= 2 && args[0] == "dynolog":
+		// dynolog --help exits 1 even when installed; probes must use command -v.
+		return []byte("dynolog: Warning: SetUsageMessage() never called"), errors.New("exit status 1")
+	case args[0] == "sh" && strings.Contains(joined, "command -v dyno"):
+		if f.dynoInstalled {
+			return nil, nil
+		}
+		return nil, errors.New("dyno missing")
+	case args[0] == "sh" && strings.Contains(joined, "command -v dynolog"):
 		if f.dynologInstalled {
-			return []byte("dynolog help"), nil
+			return nil, nil
 		}
 		return nil, errors.New("dynolog missing")
 	case args[0] == "sh" && strings.Contains(joined, "dpkg"):
