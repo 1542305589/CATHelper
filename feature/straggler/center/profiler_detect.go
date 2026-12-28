@@ -38,9 +38,15 @@ func (c *Center) detectProfilerRound(b *Business, round *ProfilerRound, startedA
 	if len(dbFiles) == 0 {
 		return fmt.Errorf("no .db files uploaded for round %s", round.Token)
 	}
+	if b.progress != nil {
+		b.progress.step("开始解析 profiler .db（%d 个文件）", len(dbFiles))
+	}
 	dataparse.ResetFileWriteOnce()
 	if err := dataparse.StartProcess(dbFiles, rawDir); err != nil {
 		return fmt.Errorf("parse profiler db: %w", err)
+	}
+	if b.progress != nil {
+		b.progress.step("profiler .db 解析完成，开始检测慢节点 ...")
 	}
 	if err := dataparse.BackfillSlowDomainBandwidth(rawDir); err != nil {
 		c.logf("business %s round %s backfill slow-domain bandwidth: %v", b.Name, round.Token, err)

@@ -397,9 +397,17 @@ func (c *Center) triggerTargetBusinessMode(b *Business, reschedule bool, reason 
 	if b.progress == nil {
 		b.progress = newProgressLog()
 	}
-	b.progress.begin(b.CyclesTotal+b.CyclesFailed+1, triggerAt)
+	prog := b.progress
+	prog.begin(b.CyclesTotal+b.CyclesFailed+1, triggerAt)
 	c.mu.Unlock()
 
+	targetLabels := make([]string, 0, len(targets))
+	for _, t := range targets {
+		targetLabels = append(targetLabels, t.NodeAddr+"/"+t.Container)
+	}
+	prog.step("业务 %s 检测开始（%d 个目标容器，原因=%s）", b.Name, len(targets), reason)
+	prog.step("触发目标容器: %s", strings.Join(targetLabels, ", "))
+	prog.step("等待目标容器采集并上传 .db（超时 %ds）", timeoutSec)
 	for _, job := range jobs {
 		go c.triggerTargetDaemon(b.Name, job.node, job.target, token, iterations, timeoutSec)
 	}
@@ -407,8 +415,22 @@ func (c *Center) triggerTargetBusinessMode(b *Business, reschedule bool, reason 
 	return false
 }
 
+func (c *Center) businessProgress(name string) *progressLog {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if b := c.biz[name]; b != nil {
+		return b.progress
+	}
+	return nil
+}
+
 func (c *Center) triggerTargetDaemon(business string, d *Daemon, target BusinessTarget, token string, iterations, timeoutSec int) {
+	label := target.NodeAddr + "/" + target.Container
+	prog := c.businessProgress(business)
 	if d == nil || d.Key == "" {
+		if prog != nil {
+			prog.step("触发失败: %s (daemon not matched)", label)
+		}
 		c.markProfilerTargetFailed(business, token, target, "trigger_failed", "daemon_not_matched", fmt.Errorf("daemon not matched"))
 		return
 	}
@@ -420,8 +442,18 @@ func (c *Center) triggerTargetDaemon(business string, d *Daemon, target Business
 		"queue_if_busy":      false,
 		"report_timeout_sec": timeoutSec,
 	}
+	if prog != nil {
+		prog.step("发送采集请求: %s", label)
+	}
 	if _, err := doJSON(http.MethodPost, d.BaseURL()+"/daemon/trigger", body, d.Key); err != nil {
+		if prog != nil {
+			prog.step("触发失败: %s: %v", label, err)
+		}
 		c.markProfilerTargetFailed(business, token, target, "trigger_failed", "http_failed", err)
+		return
+	}
+	if prog != nil {
+		prog.step("已接收采集请求: %s", label)
 	}
 }
 

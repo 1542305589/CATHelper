@@ -34,21 +34,63 @@ func profilerTargetFailureLabel(st *ProfilerTargetState) string {
 }
 
 func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, triggerAt time.Time, timeoutSec, iterations int) {
+	prog := b.progress
 	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
+	lastState := make(map[string]string)
+	lastDone := -1
+	timedOut := false
 	for {
 		c.mu.Lock()
-		allTerminal := len(round.Targets) > 0
-		for _, st := range round.Targets {
-			if !profilerTargetTerminal(st) {
+		total := len(round.Targets)
+		allTerminal := total > 0
+		doneCount := 0
+		var changes []string
+		for key, st := range round.Targets {
+			terminal := profilerTargetTerminal(st)
+			if terminal {
+				doneCount++
+			} else {
 				allTerminal = false
-				break
+			}
+			stateKey := st.Status
+			if st.Uploaded {
+				stateKey += "|uploaded"
+			}
+			if lastState[key] == stateKey {
+				continue
+			}
+			lastState[key] = stateKey
+			label := st.NodeAddr + "/" + st.Container
+			switch {
+			case st.Status == "ok" && st.Uploaded:
+				changes = append(changes, fmt.Sprintf("目标采集完成: %s (files=%d, bytes=%d)", label, st.Files, st.Bytes))
+			case st.Uploaded && (st.Status == "" || st.Status == "pending" || st.Status == "uploaded"):
+				changes = append(changes, fmt.Sprintf("已上传 .db: %s (files=%d, bytes=%d)", label, st.Files, st.Bytes))
+			case st.Status == "failed" || st.Status == "busy" || st.Status == "paused" || st.Status == "trigger_failed":
+				changes = append(changes, fmt.Sprintf("目标采集失败: %s", profilerTargetFailureLabel(st)))
 			}
 		}
 		c.mu.Unlock()
-		if allTerminal || !time.Now().Before(deadline) {
+		if prog != nil {
+			for _, msg := range changes {
+				prog.step("%s", msg)
+			}
+			if lastDone != doneCount {
+				lastDone = doneCount
+				prog.step("目标完成进度: %d/%d", doneCount, total)
+			}
+		}
+		if allTerminal {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			timedOut = true
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+	if prog != nil && timedOut {
+		prog.step("等待目标采集超时（%ds），停止等待", timeoutSec)
 	}
 
 	var allOK bool
@@ -73,6 +115,9 @@ func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, trig
 	durationMs := time.Since(triggerAt).Milliseconds()
 	var err error
 	if allOK {
+		if prog != nil {
+			prog.step("全部目标采集完成，开始解析合并 .db 并检测 ...")
+		}
 		err = c.detectProfilerRound(b, round, triggerAt, iterations)
 	} else {
 		reportedFailed := failed
