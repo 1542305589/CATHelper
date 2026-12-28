@@ -1171,9 +1171,13 @@ func doJSON(method, url string, body any, key string) (map[string]any, error) {
 	if !protocol.Check(resp.Header) {
 		return nil, protocol.ErrIncompatible
 	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	var out map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&out)
+	_ = json.Unmarshal(raw, &out)
 	if resp.StatusCode >= 300 {
+		if msg := strings.TrimSpace(string(raw)); msg != "" {
+			return out, fmt.Errorf("HTTP %d: %s", resp.StatusCode, msg)
+		}
 		return out, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return out, nil

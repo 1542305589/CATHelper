@@ -2,8 +2,35 @@ package center
 
 import (
 	"fmt"
+	"strings"
 	"time"
 )
+
+// profilerTargetFailureLabel formats one failed target with the daemon-reported
+// status/stage/reason/error so the console shows why collection failed.
+func profilerTargetFailureLabel(st *ProfilerTargetState) string {
+	if st == nil {
+		return ""
+	}
+	label := st.NodeAddr + "/" + st.Container
+	var parts []string
+	if st.Status != "" {
+		parts = append(parts, "status="+st.Status)
+	}
+	if st.Stage != "" {
+		parts = append(parts, "stage="+st.Stage)
+	}
+	if st.Reason != "" {
+		parts = append(parts, "reason="+st.Reason)
+	}
+	if st.Error != "" {
+		parts = append(parts, "error="+st.Error)
+	}
+	if len(parts) == 0 {
+		return label
+	}
+	return label + " (" + strings.Join(parts, ", ") + ")"
+}
 
 func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, triggerAt time.Time, timeoutSec, iterations int) {
 	deadline := time.Now().Add(time.Duration(timeoutSec) * time.Second)
@@ -24,7 +51,7 @@ func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, trig
 	}
 
 	var allOK bool
-	var missing, failed []string
+	var missing, failed, failedDetails []string
 	c.mu.Lock()
 	allOK = len(round.Targets) > 0
 	for _, st := range round.Targets {
@@ -37,6 +64,7 @@ func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, trig
 			missing = append(missing, label)
 		} else {
 			failed = append(failed, label)
+			failedDetails = append(failedDetails, profilerTargetFailureLabel(st))
 		}
 	}
 	c.mu.Unlock()
@@ -46,7 +74,11 @@ func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, trig
 	if allOK {
 		err = c.detectProfilerRound(b, round, triggerAt, iterations)
 	} else {
-		err = fmt.Errorf("profiler round incomplete: failed=%v missing=%v", failed, missing)
+		reportedFailed := failed
+		if len(failedDetails) > 0 {
+			reportedFailed = failedDetails
+		}
+		err = fmt.Errorf("profiler round incomplete: failed=%v missing=%v", reportedFailed, missing)
 	}
 
 	c.mu.Lock()

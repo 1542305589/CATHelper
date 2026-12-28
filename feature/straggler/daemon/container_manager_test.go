@@ -65,6 +65,9 @@ func (f *fakeContainerRuntime) Exec(_ context.Context, _ string, args ...string)
 		f.dynoInstalled = true
 		f.dynologInstalled = true
 		return nil, nil
+	case args[0] == "sh" && strings.Contains(joined, "kill "):
+		f.dynologRunning = false
+		return nil, nil
 	case args[0] == "sh" && strings.Contains(joined, "pgrep"):
 		if f.dynologRunning {
 			return nil, nil
@@ -228,6 +231,18 @@ func TestContainerManagerEnsureDynologReportsEarlyExitLog(t *testing.T) {
 	}
 	if port != 0 || !strings.Contains(err.Error(), "dynolog failed to stay running") || !strings.Contains(err.Error(), "dynolog failed to start") {
 		t.Fatalf("port=%d err=%v, want 0 and diagnostic log", port, err)
+	}
+}
+
+func TestContainerManagerRestartDynolog(t *testing.T) {
+	rt := &fakeContainerRuntime{dynoInstalled: true, dynologInstalled: true, dynologRunning: true}
+	m := NewContainerManager(rt, t.TempDir(), nil)
+	port, err := m.RestartDynolog(context.Background(), "worker-a")
+	if err != nil {
+		t.Fatalf("RestartDynolog: %v", err)
+	}
+	if port != testDynologPort || len(rt.started) != 1 {
+		t.Fatalf("restart port=%d started=%v, want %d and one new dynolog", port, rt.started, testDynologPort)
 	}
 }
 

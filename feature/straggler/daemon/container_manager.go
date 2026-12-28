@@ -317,6 +317,47 @@ func (m *ContainerManager) EnsureContainer(ctx context.Context, container string
 	return caps, nil
 }
 
+// stopDynolog terminates dynolog processes inside the container by PID from
+// `ps -efww` (no pgrep -f self-match) and waits until they disappear.
+func (m *ContainerManager) stopDynolog(ctx context.Context, container string) error {
+	out, err := m.runtime.Exec(ctx, container, "sh", "-c", "ps -efww 2>/dev/null || ps -ef 2>/dev/null || true")
+	if err == nil {
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.Contains(line, "<defunct>") {
+				continue
+			}
+			fields := strings.Fields(line)
+			if len(fields) < 8 || filepath.Base(fields[7]) != "dynolog" {
+				continue
+			}
+			pid := fields[1]
+			if _, err := strconv.Atoi(pid); err != nil {
+				continue
+			}
+			_, _ = m.runtime.Exec(ctx, container, "sh", "-c", "kill "+pid+" 2>/dev/null || true")
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if running, _ := m.findDynologProcess(ctx, container); !running {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("dynolog did not stop in container %s", container)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// RestartDynolog stops any running container-local dynolog and starts a fresh
+// instance on a newly allocated free port.
+func (m *ContainerManager) RestartDynolog(ctx context.Context, container string) (int, error) {
+	if err := m.stopDynolog(ctx, container); err != nil {
+		return 0, err
+	}
+	return m.EnsureDynolog(ctx, container)
+}
+
 // findDynologProcess reports whether a real dynolog process is running in the
 // container and returns its -port when visible. It deliberately parses `ps -ef`
 // instead of running `pgrep -f '<pattern>'`: the pattern text itself appears in

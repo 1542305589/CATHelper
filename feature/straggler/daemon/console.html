@@ -72,7 +72,7 @@
       </div>
       <div class="mt" style="overflow:auto;">
         <table>
-          <thead><tr><th>容器</th><th>Python</th><th>dyno</th><th>dynolog</th><th>msmonitor</th><th>状态</th><th>容器内 Dynolog 端口</th></tr></thead>
+          <thead><tr><th>容器</th><th>Python</th><th>dyno</th><th>dynolog</th><th>msmonitor</th><th>状态</th><th>容器内 Dynolog 端口</th><th>操作</th></tr></thead>
           <tbody id="containerBody"></tbody>
         </table>
       </div>
@@ -92,6 +92,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const escJS = s => String(s == null ? '' : s).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r/g,'\\r').replace(/\n/g,'\\n');
 function toast(msg, ok) { const t=$('toast'); t.textContent=msg; t.className='toast show '+(ok?'ok':'fail'); clearTimeout(t._t); t._t=setTimeout(()=>t.className='toast',2500); }
 let protocolVersion = '';
 function protoHeaders(extra) { const h = Object.assign({}, extra || {}); if (protocolVersion) h['X-CATHelper-Protocol'] = protocolVersion; return h; }
@@ -121,6 +122,10 @@ function renderContainers(list) {
     <td>${c.checked ? yesNo(c.msmonitor_ok) : '<span class="badge pending">待检查</span>'}</td>
     <td>${!c.checked ? '<span class="badge pending">待检查</span>' : (c.ready ? '<span class="badge ready">已就绪</span>' : '<span class="badge failed">'+(c.error ? esc(c.error) : '环境缺失')+'</span>')}</td>
     <td>${c.dynolog_port || '—'}</td>
+    <td>
+      <button onclick="installContainer('${escJS(c.container)}')">检测并安装环境</button>
+      <button onclick="restartDynolog('${escJS(c.container)}')">重启dynolog守护进程</button>
+    </td>
   </tr>`).join('');
   $('vManagedCount').textContent = rows.length;
 }
@@ -129,6 +134,14 @@ async function refresh() {
     const [s, c] = await Promise.all([getJSON('/status'), getJSON('/daemon/containers').catch(()=>({containers:[]}))]);
     renderStatus(s); renderContainers(c.containers || []);
   } catch(e) { /* daemon may be restarting */ }
+}
+async function installContainer(container) {
+  try { await post('/daemon/container/install', {container}); toast('容器环境已就绪: '+container, true); refresh(); }
+  catch(e) { toast('安装失败: '+e.message, false); refresh(); }
+}
+async function restartDynolog(container) {
+  try { await post('/daemon/container/dynolog/restart', {container}); toast('dynolog 已重启: '+container, true); refresh(); }
+  catch(e) { toast('重启失败: '+e.message, false); refresh(); }
 }
 $('btnInstall').onclick = async () => {
   const container = $('containerInput').value.trim();

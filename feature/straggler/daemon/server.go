@@ -51,6 +51,7 @@ func (d *Daemon) httpServer() *http.Server {
 	// Local console controls remain usable from an already-open page; they are
 	// not part of the center <-> daemon protocol.
 	mux.HandleFunc("POST /daemon/container/install", d.handleDaemonContainerInstall)
+	mux.HandleFunc("POST /daemon/container/dynolog/restart", d.handleDaemonContainerDynologRestart)
 	mux.HandleFunc("POST /daemon/containers/sync", d.handleDaemonContainersSync)
 	mux.HandleFunc("POST /daemon/containers/refresh", d.handleDaemonContainersRefresh)
 	mux.HandleFunc("GET /daemon/containers", d.handleDaemonContainers)
@@ -741,6 +742,40 @@ func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Req
 	d.containersMu.Lock()
 	d.containers[req.Container] = caps
 	d.containersMu.Unlock()
+	writeJSON(w, map[string]any{"status": "ready", "capabilities": caps})
+}
+
+func (d *Daemon) handleDaemonContainerDynologRestart(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Container string `json:"container"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Container) == "" {
+		http.Error(w, `invalid body: {"container":"name"}`, http.StatusBadRequest)
+		return
+	}
+	req.Container = strings.TrimSpace(req.Container)
+	port, err := d.containerMgr.RestartDynolog(r.Context(), req.Container)
+	d.containersMu.Lock()
+	caps, ok := d.containers[req.Container]
+	if !ok {
+		caps = ContainerCapabilities{Container: req.Container}
+	}
+	caps.Container = req.Container
+	caps.DynologPort = port
+	caps.Checked = true
+	if err != nil {
+		caps.Ready = false
+		caps.Error = err.Error()
+	} else {
+		caps.Ready = caps.DynoOK && caps.DynologOK && caps.MsmonitorOK && port > 0
+		caps.Error = ""
+	}
+	d.containers[req.Container] = caps
+	d.containersMu.Unlock()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
 	writeJSON(w, map[string]any{"status": "ready", "capabilities": caps})
 }
 
