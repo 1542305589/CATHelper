@@ -223,6 +223,10 @@ func (c *Center) businessReadyLocked(b *Business) bool {
 			if d == nil || (d.matchState != "healthy" && !d.healthy) {
 				return false
 			}
+			cc, ok := d.containerCaps[t.Container]
+			if !ok || !cc.Checked || !cc.Ready || cc.DynologPort <= 0 {
+				return false
+			}
 		}
 		return true
 	}
@@ -366,6 +370,7 @@ func (c *Center) applyProbeLocked(p daemonProbe) bool {
 	switch {
 	case p.st.Matched:
 		d.matchState = "healthy"
+		d.containerCaps = containerCapabilitiesMap(p.st.Containers)
 		// collect_wait is runtime-only; recover it on every probe so a center
 		// restart (which drops it) re-learns it without a full re-match.
 		if p.st.CollectWait > 0 {
@@ -394,6 +399,16 @@ func (c *Center) applyProbeLocked(p daemonProbe) bool {
 	return false
 }
 
+func containerCapabilitiesMap(list []containerCapabilities) map[string]containerCapabilities {
+	out := make(map[string]containerCapabilities, len(list))
+	for _, cc := range list {
+		if cc.Container != "" {
+			out[cc.Container] = cc
+		}
+	}
+	return out
+}
+
 func daemonHealth(d *Daemon) (alive, protocolOK bool) {
 	resp, err := httpGet(d.BaseURL() + "/healthz")
 	if err != nil {
@@ -406,16 +421,17 @@ func daemonHealth(d *Daemon) (alive, protocolOK bool) {
 }
 
 type matchStatusResp struct {
-	ProtocolVersion     int    `json:"protocol_version"`
-	Role                string `json:"role"`
-	State               string `json:"state"`
-	Matched             bool   `json:"matched"`
-	Other               bool   `json:"other"`
-	Center              string `json:"center"`
-	CollectWait         int64  `json:"collect_wait"`
-	Iterations          int    `json:"iterations"`
-	ReportEtaMs         int64  `json:"report_eta_ms"`
-	RoundTokenSupported bool   `json:"round_token_supported"`
+	ProtocolVersion     int                     `json:"protocol_version"`
+	Role                string                  `json:"role"`
+	State               string                  `json:"state"`
+	Matched             bool                    `json:"matched"`
+	Other               bool                    `json:"other"`
+	Center              string                  `json:"center"`
+	CollectWait         int64                   `json:"collect_wait"`
+	Iterations          int                     `json:"iterations"`
+	ReportEtaMs         int64                   `json:"report_eta_ms"`
+	RoundTokenSupported bool                    `json:"round_token_supported"`
+	Containers          []containerCapabilities `json:"containers"`
 }
 
 func samePort(raw string, port int) bool {

@@ -63,21 +63,21 @@
   </div>
 
   <div class="card">
-    <h2>中心已添加的容器 <span class="tag">仅检测/管理中心业务绑定的容器</span></h2>
+    <h2>容器列表</h2>
     <div class="body">
       <div class="row">
         <input id="containerInput" placeholder="手动指定容器名/ID（可选）" style="width:260px">
         <button class="primary" id="btnInstall">安装环境并启动 dynolog</button>
         <button id="btnRefresh">重新检测全部受管容器</button>
       </div>
-      <div class="muted mt">容器列表来自中心节点业务绑定；守护进程启动时会自动检测一次环境状态，不会管理未在中心添加过的 Docker 容器。</div>
+      <div class="muted mt">容器可由中心业务绑定自动同步，也可在本页手动添加；守护进程会自动检测并安装缺失环境、启动 dynolog。</div>
       <div class="mt" style="overflow:auto;">
         <table>
           <thead><tr><th>容器</th><th>Python</th><th>dyno</th><th>dynolog</th><th>msmonitor</th><th>状态</th><th>容器内 Dynolog 端口</th></tr></thead>
           <tbody id="containerBody"></tbody>
         </table>
       </div>
-      <div id="containerEmpty" class="muted mt">暂无中心添加的容器</div>
+      <div id="containerEmpty" class="muted mt">暂无容器</div>
     </div>
   </div>
 
@@ -139,9 +139,7 @@ $('btnInstall').onclick = async () => {
 };
 $('btnRefresh').onclick = async () => {
   try {
-    const c = await getJSON('/daemon/containers');
-    const list = (c.containers || []).map(x => x.container).filter(Boolean);
-    await post('/daemon/containers/sync', {containers: list});
+    await post('/daemon/containers/refresh', {});
     toast('已触发受管容器环境检测', true);
     setTimeout(refresh, 500);
   } catch(e) { toast('检测失败: '+e.message, false); }

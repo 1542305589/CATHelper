@@ -186,8 +186,8 @@ func (c *Center) targetContainersForNode(nodeAddr string) []string {
 	return out
 }
 
-// syncNodeContainers tells a node daemon exactly which containers are bound by
-// center businesses; the daemon persists and auto-probes only those containers.
+// syncNodeContainers tells a node daemon which containers are bound by center
+// businesses; the daemon merges this set with its locally added containers.
 func (c *Center) syncNodeContainers(d *Daemon) {
 	if d == nil {
 		return
@@ -282,6 +282,14 @@ func (c *Center) tryMatchNode(d *Daemon) {
 		d.reportEtaMs = int64(eta)
 		d.reportEtaAt = time.Now()
 	}
+	if raw, ok := resp["containers"]; ok {
+		if data, err := json.Marshal(raw); err == nil {
+			var caps []containerCapabilities
+			if json.Unmarshal(data, &caps) == nil {
+				d.containerCaps = containerCapabilitiesMap(caps)
+			}
+		}
+	}
 	d.matchState = "healthy"
 	d.healthy = true
 	d.failCount = 0
@@ -332,6 +340,7 @@ func (c *Center) applyNodeProbeLocked(p daemonProbe) bool {
 	switch {
 	case p.st.Matched:
 		d.matchState = "healthy"
+		d.containerCaps = containerCapabilitiesMap(p.st.Containers)
 		if p.st.CollectWait > 0 {
 			d.collectWait = p.st.CollectWait
 		}

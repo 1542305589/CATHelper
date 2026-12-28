@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -53,6 +52,7 @@ func (d *Daemon) httpServer() *http.Server {
 	// not part of the center <-> daemon protocol.
 	mux.HandleFunc("POST /daemon/container/install", d.handleDaemonContainerInstall)
 	mux.HandleFunc("POST /daemon/containers/sync", d.handleDaemonContainersSync)
+	mux.HandleFunc("POST /daemon/containers/refresh", d.handleDaemonContainersRefresh)
 	mux.HandleFunc("GET /daemon/containers", d.handleDaemonContainers)
 	mux.HandleFunc("POST /daemon/unmatch", requireCenterProtocol(d.handleDaemonUnmatch))
 	mux.HandleFunc("GET /daemon/match_status", requireCenterProtocol(d.handleDaemonMatchStatus))
@@ -640,6 +640,7 @@ func (d *Daemon) handleDaemonMatch(w http.ResponseWriter, r *http.Request) {
 		"collect_wait":          int64(d.cfg.CollectWait.Seconds()),
 		"report_eta_ms":         d.reportEtaP90(),
 		"round_token_supported": true,
+		"containers":            d.containerCapabilitiesSnapshot(),
 	})
 }
 
@@ -673,8 +674,9 @@ func (d *Daemon) handleDaemonUnmatch(w http.ResponseWriter, r *http.Request) {
 // daemon signals "matched to another center".
 func (d *Daemon) handleDaemonMatchStatus(w http.ResponseWriter, r *http.Request) {
 	state, center, _ := d.matchState()
+	containers := d.containerCapabilitiesSnapshot()
 	if state != "managed" {
-		writeJSON(w, map[string]any{"state": state, "matched": false, "iterations": d.Iterations(), "report_eta_ms": d.reportEtaP90(), "round_token_supported": true, "protocol_version": protocol.Version, "role": protocol.DaemonRole})
+		writeJSON(w, map[string]any{"state": state, "matched": false, "iterations": d.Iterations(), "report_eta_ms": d.reportEtaP90(), "round_token_supported": true, "protocol_version": protocol.Version, "role": protocol.DaemonRole, "containers": containers})
 		return
 	}
 	if d.KeyMatches(r.Header.Get("X-Match-Key")) {
@@ -688,10 +690,11 @@ func (d *Daemon) handleDaemonMatchStatus(w http.ResponseWriter, r *http.Request)
 			"round_token_supported": true,
 			"protocol_version":      protocol.Version,
 			"role":                  protocol.DaemonRole,
+			"containers":            containers,
 		})
 		return
 	}
-	writeJSON(w, map[string]any{"state": state, "matched": false, "other": true, "center": center, "iterations": d.Iterations(), "report_eta_ms": d.reportEtaP90(), "round_token_supported": true, "protocol_version": protocol.Version, "role": protocol.DaemonRole})
+	writeJSON(w, map[string]any{"state": state, "matched": false, "other": true, "center": center, "iterations": d.Iterations(), "report_eta_ms": d.reportEtaP90(), "round_token_supported": true, "protocol_version": protocol.Version, "role": protocol.DaemonRole, "containers": containers})
 }
 
 func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Request) {
@@ -703,8 +706,15 @@ func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Req
 		return
 	}
 	req.Container = strings.TrimSpace(req.Container)
+	// A manual install adds the container to the host-managed list first so
+	// failures stay visible and can be retried from the console.
+	d.markManagedContainer(req.Container)
 	caps, err := d.containerMgr.EnsureContainer(r.Context(), req.Container)
 	if err != nil {
+		caps.Container = req.Container
+		caps.Checked = true
+		caps.Ready = false
+		caps.Error = err.Error()
 		d.containersMu.Lock()
 		d.containers[req.Container] = caps
 		d.containersMu.Unlock()
@@ -713,6 +723,11 @@ func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Req
 	}
 	port, err := d.containerMgr.EnsureDynolog(r.Context(), req.Container)
 	if err != nil {
+		caps.Container = req.Container
+		caps.DynologPort = port
+		caps.Checked = true
+		caps.Ready = false
+		caps.Error = err.Error()
 		d.containersMu.Lock()
 		d.containers[req.Container] = caps
 		d.containersMu.Unlock()
@@ -721,7 +736,8 @@ func (d *Daemon) handleDaemonContainerInstall(w http.ResponseWriter, r *http.Req
 	}
 	caps.DynologPort = port
 	caps.Checked = true
-	d.markManagedContainer(req.Container)
+	caps.Ready = caps.DynoOK && caps.DynologOK && caps.MsmonitorOK && port > 0
+	caps.Error = ""
 	d.containersMu.Lock()
 	d.containers[req.Container] = caps
 	d.containersMu.Unlock()
@@ -741,23 +757,13 @@ func (d *Daemon) handleDaemonContainersSync(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, map[string]any{"status": "ok", "containers": len(req.Containers)})
 }
 
+func (d *Daemon) handleDaemonContainersRefresh(w http.ResponseWriter, r *http.Request) {
+	go d.probeManagedContainers(context.Background())
+	writeJSON(w, map[string]any{"status": "ok", "containers": len(d.containerCapabilitiesSnapshot())})
+}
+
 func (d *Daemon) handleDaemonContainers(w http.ResponseWriter, r *http.Request) {
-	d.containersMu.Lock()
-	names := make([]string, 0, len(d.managedContainers))
-	for name := range d.managedContainers {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	out := make([]ContainerCapabilities, 0, len(names))
-	for _, name := range names {
-		caps, ok := d.containers[name]
-		if !ok {
-			caps = ContainerCapabilities{Container: name}
-		}
-		out = append(out, caps)
-	}
-	d.containersMu.Unlock()
-	writeJSON(w, map[string]any{"containers": out})
+	writeJSON(w, map[string]any{"containers": d.containerCapabilitiesSnapshot()})
 }
 
 // requireManagedKey gates a control endpoint: when NOT managed it passes

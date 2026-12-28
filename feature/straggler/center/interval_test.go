@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/protocol"
 )
 
 func TestBusinessIntervalMinimum(t *testing.T) {
@@ -61,6 +63,9 @@ func TestTargetBusinessReadyAndStatusUseNodeRegistry(t *testing.T) {
 		IP: "51.62.10.87", Port: 15424, Key: "node-key",
 		matchState: "healthy", healthy: true,
 		reportEtaMs: 156_000, reportEtaAt: time.Now(),
+		containerCaps: map[string]containerCapabilities{
+			"straggler_test": {Container: "straggler_test", Checked: true, Ready: true, DynologPort: 19001},
+		},
 	}
 	b := &Business{
 		Name: "biz", IntervalSec: 400,
@@ -103,6 +108,69 @@ func TestTargetBusinessReadyAndStatusUseNodeRegistry(t *testing.T) {
 	c.mu.Unlock()
 	if ready {
 		t.Fatal("target business should freeze when its node is not healthy")
+	}
+}
+
+func TestNodeProbeStoresContainerReadiness(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	t.Cleanup(func() {
+		if c.kpi != nil {
+			_ = c.kpi.Close()
+		}
+	})
+	d := &Daemon{IP: "10.0.0.1", Port: 15424, Key: "k"}
+	c.nodes[d.Addr()] = d
+	p := daemonProbe{
+		d: d, key: "k", healthOK: true, protocolOK: true,
+		st: &matchStatusResp{
+			ProtocolVersion: protocol.Version, Role: protocol.DaemonRole, Matched: true,
+			Containers: []containerCapabilities{{Container: "worker-a", Checked: true, Ready: true, DynologPort: 19001}},
+		},
+	}
+	c.applyNodeProbeLocked(p)
+	if d.matchState != "healthy" {
+		t.Fatalf("node state = %q, want healthy", d.matchState)
+	}
+	cc, ok := d.containerCaps["worker-a"]
+	if !ok || !cc.Ready || !cc.Checked || cc.DynologPort != 19001 {
+		t.Fatalf("container caps = %+v", d.containerCaps)
+	}
+}
+
+func TestTargetBusinessRequiresReadyContainer(t *testing.T) {
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	t.Cleanup(func() {
+		if c.kpi != nil {
+			_ = c.kpi.Close()
+		}
+	})
+	addr := "51.62.10.87:15424"
+	node := &Daemon{
+		IP: "51.62.10.87", Port: 15424, matchState: "healthy", healthy: true,
+		containerCaps: map[string]containerCapabilities{
+			"worker-a": {Container: "worker-a", Checked: true, Ready: false, Error: "dynolog failed"},
+		},
+	}
+	b := &Business{
+		Name: "biz", IntervalSec: 400,
+		Targets:  []BusinessTarget{{NodeAddr: addr, Container: "worker-a"}},
+		progress: newProgressLog(),
+	}
+	c.mu.Lock()
+	c.nodes[addr] = node
+	c.biz["biz"] = b
+	ready := c.businessReadyLocked(b)
+	c.mu.Unlock()
+	if ready {
+		t.Fatal("target business must freeze until its container environment and dynolog are ready")
+	}
+
+	c.mu.Lock()
+	node.containerCaps["worker-a"] = containerCapabilities{Container: "worker-a", Checked: true, Ready: true, DynologPort: 19001}
+	ready = c.businessReadyLocked(b)
+	c.mu.Unlock()
+	if !ready {
+		t.Fatal("target business should be ready once the container environment and dynolog are ready")
 	}
 }
 

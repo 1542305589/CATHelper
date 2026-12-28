@@ -3,12 +3,18 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 )
+
+type containerStateFile struct {
+	Local  []string `json:"local"`
+	Center []string `json:"center"`
+}
 
 func (d *Daemon) managedContainersPath() string {
 	if d.cfg.StateDir == "" {
@@ -26,20 +32,75 @@ func (d *Daemon) loadManagedContainers() {
 	if err != nil {
 		return
 	}
-	var list []string
-	if json.Unmarshal(raw, &list) != nil {
-		return
+	var st containerStateFile
+	if err := json.Unmarshal(raw, &st); err != nil || (st.Local == nil && st.Center == nil) {
+		// Backward-compatible read of the old []string file: keep those
+		// containers as locally managed so a center sync never deletes them.
+		var old []string
+		if json.Unmarshal(raw, &old) != nil {
+			return
+		}
+		st = containerStateFile{Local: old}
 	}
 	d.containersMu.Lock()
 	if d.managedContainers == nil {
 		d.managedContainers = make(map[string]bool)
 	}
-	for _, name := range list {
+	if d.localContainers == nil {
+		d.localContainers = make(map[string]bool)
+	}
+	if d.centerContainers == nil {
+		d.centerContainers = make(map[string]bool)
+	}
+	for _, name := range st.Local {
 		if name = strings.TrimSpace(name); name != "" {
-			d.managedContainers[name] = true
+			d.localContainers[name] = true
 		}
 	}
+	for _, name := range st.Center {
+		if name = strings.TrimSpace(name); name != "" {
+			d.centerContainers[name] = true
+		}
+	}
+	d.rebuildManagedContainersLocked()
 	d.containersMu.Unlock()
+}
+
+func (d *Daemon) rebuildManagedContainersLocked() {
+	if d.managedContainers == nil {
+		d.managedContainers = make(map[string]bool)
+	}
+	if d.localContainers == nil {
+		d.localContainers = make(map[string]bool)
+	}
+	if d.centerContainers == nil {
+		d.centerContainers = make(map[string]bool)
+	}
+	if d.containers == nil {
+		d.containers = make(map[string]ContainerCapabilities)
+	}
+	d.managedContainers = make(map[string]bool, len(d.localContainers)+len(d.centerContainers))
+	for name := range d.localContainers {
+		d.managedContainers[name] = true
+		if _, ok := d.containers[name]; !ok {
+			d.containers[name] = ContainerCapabilities{Container: name}
+		}
+	}
+	for name := range d.centerContainers {
+		d.managedContainers[name] = true
+		if _, ok := d.containers[name]; !ok {
+			d.containers[name] = ContainerCapabilities{Container: name}
+		}
+	}
+}
+
+func sortedContainerNames(m map[string]bool) []string {
+	list := make([]string, 0, len(m))
+	for name := range m {
+		list = append(list, name)
+	}
+	sort.Strings(list)
+	return list
 }
 
 func (d *Daemon) saveManagedContainersLocked() {
@@ -50,72 +111,105 @@ func (d *Daemon) saveManagedContainersLocked() {
 	if err := os.MkdirAll(d.cfg.StateDir, 0o755); err != nil {
 		return
 	}
-	list := make([]string, 0, len(d.managedContainers))
-	for name := range d.managedContainers {
-		list = append(list, name)
+	st := containerStateFile{
+		Local:  sortedContainerNames(d.localContainers),
+		Center: sortedContainerNames(d.centerContainers),
 	}
-	sort.Strings(list)
-	raw, err := json.MarshalIndent(list, "", "  ")
+	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return
 	}
 	_ = os.WriteFile(path, raw, 0o600)
 }
 
+// markManagedContainer records a container explicitly added on the host
+// console. It is persisted as a local container and is never removed by a
+// center business sync.
 func (d *Daemon) markManagedContainer(container string) {
 	container = strings.TrimSpace(container)
 	if container == "" {
 		return
 	}
 	d.containersMu.Lock()
+	if d.localContainers == nil {
+		d.localContainers = make(map[string]bool)
+	}
 	if d.managedContainers == nil {
 		d.managedContainers = make(map[string]bool)
 	}
+	d.localContainers[container] = true
 	d.managedContainers[container] = true
+	if _, ok := d.containers[container]; !ok {
+		d.containers[container] = ContainerCapabilities{Container: container}
+	}
 	d.saveManagedContainersLocked()
 	d.containersMu.Unlock()
 }
 
+// replaceManagedContainers updates the set of containers bound by center
+// business targets. Locally added containers are preserved; center containers
+// removed from all business targets are dropped unless they are also local.
 func (d *Daemon) replaceManagedContainers(containers []string) {
 	d.containersMu.Lock()
+	if d.centerContainers == nil {
+		d.centerContainers = make(map[string]bool)
+	}
+	if d.localContainers == nil {
+		d.localContainers = make(map[string]bool)
+	}
 	if d.managedContainers == nil {
 		d.managedContainers = make(map[string]bool)
 	}
-	next := make(map[string]bool, len(containers))
+	if d.containers == nil {
+		d.containers = make(map[string]ContainerCapabilities)
+	}
+	nextCenter := make(map[string]bool, len(containers))
 	for _, name := range containers {
 		name = strings.TrimSpace(name)
-		if name == "" {
-			continue
-		}
-		next[name] = true
-		if _, ok := d.containers[name]; !ok {
-			d.containers[name] = ContainerCapabilities{Container: name}
+		if name != "" {
+			nextCenter[name] = true
 		}
 	}
-	for name := range d.managedContainers {
-		if !next[name] {
+	for name := range d.centerContainers {
+		if !nextCenter[name] && !d.localContainers[name] {
+			delete(d.managedContainers, name)
 			delete(d.containers, name)
 		}
 	}
-	d.managedContainers = next
+	d.centerContainers = nextCenter
+	d.rebuildManagedContainersLocked()
 	d.saveManagedContainersLocked()
 	d.containersMu.Unlock()
 }
 
 func (d *Daemon) probeManagedContainers(ctx context.Context) {
 	d.containersMu.Lock()
-	names := make([]string, 0, len(d.managedContainers))
-	for name := range d.managedContainers {
-		names = append(names, name)
-	}
+	names := sortedContainerNames(d.managedContainers)
 	d.containersMu.Unlock()
-	sort.Strings(names)
 	for _, name := range names {
 		d.ensureManagedContainer(ctx, name)
 	}
 }
 
-// ensureManagedContainer checks a center-bound container and, when environment
+func (d *Daemon) containerCapabilitiesSnapshot() []ContainerCapabilities {
+	d.containersMu.Lock()
+	defer d.containersMu.Unlock()
+	names := sortedContainerNames(d.managedContainers)
+	out := make([]ContainerCapabilities, 0, len(names))
+	for _, name := range names {
+		caps, ok := d.containers[name]
+		if !ok {
+			caps = ContainerCapabilities{Container: name}
+		}
+		if caps.Container == "" {
+			caps.Container = name
+		}
+		out = append(out, caps)
+	}
+	return out
+}
+
+// ensureManagedContainer checks a managed container and, when environment
 // tooling is missing, installs dyno/dynolog/msmonitor and starts dynolog.
 func (d *Daemon) ensureManagedContainer(parent context.Context, container string) {
 	if d.containerMgr == nil {
@@ -139,10 +233,13 @@ func (d *Daemon) ensureManagedContainer(parent context.Context, container string
 		caps.DynologPort = port
 		if dynErr != nil {
 			err = dynErr
+		} else if port <= 0 {
+			err = fmt.Errorf("dynolog is not ready")
 		}
 	}
 	caps.Checked = true
 	if err != nil {
+		caps.Ready = false
 		caps.Error = err.Error()
 	}
 	d.containersMu.Lock()

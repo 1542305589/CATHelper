@@ -38,6 +38,22 @@ type Daemon struct {
 	lastReportStatus   string            // ok / failed / busy / paused ("" = legacy bare map)
 	lastReportReason   string
 	lastReportStage    string
+	containerCaps      map[string]containerCapabilities // runtime readiness reported by host daemon
+}
+
+// containerCapabilities mirrors the readiness fields returned by the host
+// daemon for each managed container. The center uses it to decide whether a
+// business target is ready to trigger profiler collection.
+type containerCapabilities struct {
+	Container   string `json:"container"`
+	PythonVer   string `json:"python_version,omitempty"`
+	DynoOK      bool   `json:"dyno_ok"`
+	DynologOK   bool   `json:"dynolog_ok"`
+	MsmonitorOK bool   `json:"msmonitor_ok"`
+	Ready       bool   `json:"ready"`
+	Checked     bool   `json:"checked"`
+	Error       string `json:"error,omitempty"`
+	DynologPort int    `json:"dynolog_port,omitempty"`
 }
 
 // Addr returns "ip:port".

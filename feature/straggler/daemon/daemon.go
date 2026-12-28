@@ -60,6 +60,8 @@ type Daemon struct {
 	containersMu      sync.Mutex
 	containers        map[string]ContainerCapabilities
 	managedContainers map[string]bool
+	localContainers   map[string]bool // manually added on the host console
+	centerContainers  map[string]bool // synced from center business targets
 	containerJobs     map[string]*containerJob
 
 	// managed (center-node) matching state — in-memory only, never persisted.
@@ -122,6 +124,8 @@ func New(cfg Config, detect DetectFunc) *Daemon {
 		progress:          newProgressLog(),
 		containers:        make(map[string]ContainerCapabilities),
 		managedContainers: make(map[string]bool),
+		localContainers:   make(map[string]bool),
+		centerContainers:  make(map[string]bool),
 	}
 	d.containerMgr = NewContainerManager(DockerRuntime{}, cfg.InstallCacheDir, d.logf)
 	d.loadNodeState()
