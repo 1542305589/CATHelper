@@ -31,6 +31,8 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("POST /center/nodes/unmatch", c.handleUnmatchNode)
 	mux.HandleFunc("POST /center/business", c.handleAddBusiness)
 	mux.HandleFunc("DELETE /center/business/{name}", c.handleRemoveBusiness)
+	mux.HandleFunc("POST /center/business/{name}/target", c.handleAddBusinessTarget)
+	mux.HandleFunc("DELETE /center/business/{name}/target", c.handleRemoveBusinessTarget)
 	// Target-only center: legacy business daemon endpoints are intentionally gone.
 	mux.HandleFunc("POST /center/op_metric/{business}/{daemon}", requireDaemonProtocol(c.handleOpMetric))
 	mux.HandleFunc("POST /center/profiler/upload/{business}/{node}/{container}/{round}", requireDaemonProtocol(c.handleProfilerUpload))
@@ -336,6 +338,99 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 
 	for _, d := range targetNodes {
 		go c.syncNodeContainers(d)
+	}
+	writeJSON(w, view)
+}
+
+func (c *Center) handleAddBusinessTarget(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	var req struct {
+		NodeAddr  string `json:"node_addr"`
+		Container string `json:"container"`
+		KPIDir    string `json:"kpi_dir"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, `invalid body: {"node_addr":"ip:port","container":"name"}`, http.StatusBadRequest)
+		return
+	}
+	req.NodeAddr = strings.TrimSpace(req.NodeAddr)
+	req.Container = strings.TrimSpace(req.Container)
+	req.KPIDir = strings.TrimSpace(req.KPIDir)
+	if req.NodeAddr == "" || req.Container == "" {
+		http.Error(w, "node_addr and container are required", http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	b, ok := c.biz[name]
+	if !ok {
+		c.mu.Unlock()
+		http.Error(w, "business not found", http.StatusNotFound)
+		return
+	}
+	if len(b.Daemons) > 0 {
+		c.mu.Unlock()
+		http.Error(w, "legacy daemons business cannot add container targets", http.StatusBadRequest)
+		return
+	}
+	node := c.nodes[req.NodeAddr]
+	if node == nil {
+		c.mu.Unlock()
+		http.Error(w, "target node not found: "+req.NodeAddr, http.StatusBadRequest)
+		return
+	}
+	for _, t := range b.Targets {
+		if t.NodeAddr == req.NodeAddr && t.Container == req.Container {
+			c.mu.Unlock()
+			http.Error(w, "target already exists: "+req.NodeAddr+"@"+req.Container, http.StatusConflict)
+			return
+		}
+	}
+	b.Targets = append(b.Targets, BusinessTarget{NodeAddr: req.NodeAddr, Container: req.Container, KPIDir: req.KPIDir})
+	c.save()
+	view := c.businessStatusOfLocked(b)
+	healthy := node.matchState == "healthy" || node.healthy
+	c.mu.Unlock()
+	if healthy {
+		go c.syncNodeContainers(node)
+	}
+	writeJSON(w, view)
+}
+
+func (c *Center) handleRemoveBusinessTarget(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	nodeAddr := strings.TrimSpace(r.URL.Query().Get("node_addr"))
+	container := strings.TrimSpace(r.URL.Query().Get("container"))
+	if nodeAddr == "" || container == "" {
+		http.Error(w, "node_addr and container are required", http.StatusBadRequest)
+		return
+	}
+	c.mu.Lock()
+	b, ok := c.biz[name]
+	if !ok {
+		c.mu.Unlock()
+		http.Error(w, "business not found", http.StatusNotFound)
+		return
+	}
+	idx := -1
+	for i, t := range b.Targets {
+		if t.NodeAddr == nodeAddr && t.Container == container {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		c.mu.Unlock()
+		http.Error(w, "target not found", http.StatusNotFound)
+		return
+	}
+	b.Targets = append(b.Targets[:idx], b.Targets[idx+1:]...)
+	node := c.nodes[nodeAddr]
+	c.save()
+	view := c.businessStatusOfLocked(b)
+	healthy := node != nil && (node.matchState == "healthy" || node.healthy)
+	c.mu.Unlock()
+	if healthy {
+		go c.syncNodeContainers(node)
 	}
 	writeJSON(w, view)
 }
