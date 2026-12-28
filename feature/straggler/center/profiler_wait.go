@@ -2,6 +2,7 @@ package center
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -108,5 +109,8 @@ func (c *Center) waitProfilerTargetRound(b *Business, round *ProfilerRound, trig
 			b.progress.step("本轮完成")
 		}
 		b.progress.finish()
+		// Persist the completed round's stage log alongside cycle.json so
+		// selecting this history row can still load its progress by ts.
+		_ = b.progress.save(filepath.Join(c.cfg.DataDir, b.Name, triggerAt.Format("20060102-150405"), "progress.json"))
 	}
 }

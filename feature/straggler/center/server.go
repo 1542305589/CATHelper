@@ -714,7 +714,7 @@ func (c *Center) handleBusinessProgress(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if p != nil {
-		if snap := p.snapshot(); snap.InFlight && snap.StartTs == ts {
+		if snap := p.snapshot(); snap.StartTs == ts && len(snap.Lines) > 0 {
 			writeJSON(w, snap)
 			return
 		}

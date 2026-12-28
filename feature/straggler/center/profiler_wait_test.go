@@ -1,9 +1,61 @@
 package center
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestWaitProfilerTargetRoundPersistsFailureProgress(t *testing.T) {
+	dir := t.TempDir()
+	c := New(Config{DataDir: dir, Port: 1})
+	t.Cleanup(func() {
+		if c.kpi != nil {
+			_ = c.kpi.Close()
+		}
+	})
+	b := &Business{Name: "biz", progress: newProgressLog()}
+	c.mu.Lock()
+	c.biz["biz"] = b
+	c.mu.Unlock()
+	started := time.Now()
+	ts := started.Format("20060102-150405")
+	b.progress.begin(1, started)
+	round := &ProfilerRound{
+		Business: "biz", Token: "r1",
+		Targets: map[string]*ProfilerTargetState{
+			profilerTargetKey("51.62.10.86:15424", "qwen4-35b-a3b-tp4"): {
+				NodeAddr: "51.62.10.86:15424", Container: "qwen4-35b-a3b-tp4",
+				Status: "failed", Stage: "collect", Reason: "dyno_trigger_failed", Error: "dyno failed",
+			},
+		},
+	}
+	c.waitProfilerTargetRound(b, round, started, 0, 1)
+
+	rr := serveCenter(c, http.MethodGet, "/center/business/biz/progress?ts="+ts, "", nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("progress status = %d, body = %s", rr.Code, rr.Body.String())
+	}
+	var snap progressSnapshot
+	if err := json.Unmarshal(rr.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Lines) == 0 {
+		t.Fatal("selected failed profiler round has no persisted progress lines")
+	}
+	found := false
+	for _, line := range snap.Lines {
+		if strings.Contains(line.Text, "dyno_trigger_failed") && strings.Contains(line.Text, "dyno failed") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("progress lines missing failure detail: %+v", snap.Lines)
+	}
+}
 
 func TestProfilerTargetFailureLabelIncludesDetails(t *testing.T) {
 	st := &ProfilerTargetState{
