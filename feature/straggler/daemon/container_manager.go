@@ -215,7 +215,7 @@ func (m *ContainerManager) installDynolog(ctx context.Context, container, debPat
 	if err := m.runtime.CopyTo(ctx, debPath, container, remote); err != nil {
 		return fmt.Errorf("copy dynolog package: %w", err)
 	}
-	script := fmt.Sprintf(`if command -v dpkg >/dev/null 2>&1; then dpkg -i --force-overwrite --ignore-depends %[1]s; elif command -v rpm >/dev/null 2>&1; then rpm -ivh --nodeps %[1]s; else echo "no dpkg/rpm" >&2; exit 127; fi`, remote)
+	script := fmt.Sprintf(`if command -v dpkg >/dev/null 2>&1; then dpkg -i --force-overwrite --force-depends %[1]s; elif command -v alien >/dev/null 2>&1 && command -v rpm >/dev/null 2>&1; then alien -i %[1]s; else echo "no dpkg/alien+rpm" >&2; exit 127; fi`, remote)
 	if _, err := m.runtime.Exec(ctx, container, "sh", "-c", script); err != nil {
 		return fmt.Errorf("install dynolog package: %w", err)
 	}

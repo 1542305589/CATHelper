@@ -114,7 +114,7 @@ func TestContainerManagerInstallsMissingFromHostCache(t *testing.T) {
 		t.Fatalf("copied files = %v, want dynolog deb + wheel", rt.copiedTo)
 	}
 	joined := strings.Join(rt.execs, "\n")
-	if !strings.Contains(joined, "dpkg -i") || !strings.Contains(joined, "pip install --no-index") {
+	if !strings.Contains(joined, "dpkg -i --force-overwrite --force-depends") || !strings.Contains(joined, "pip install --no-index") {
 		t.Fatalf("install commands missing:\n%s", joined)
 	}
 }
