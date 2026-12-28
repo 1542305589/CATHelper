@@ -230,7 +230,7 @@ func (m *ContainerManager) installMsmonitor(ctx context.Context, container, pyth
 	if err := m.runtime.CopyTo(ctx, wheelPath, container, remote); err != nil {
 		return fmt.Errorf("copy msmonitor wheel: %w", err)
 	}
-	if _, err := m.runtime.Exec(ctx, container, pythonBin, "-m", "pip", "install", "--no-index", remote); err != nil {
+	if _, err := m.runtime.Exec(ctx, container, pythonBin, "-m", "pip", "install", remote); err != nil {
 		return fmt.Errorf("install msmonitor wheel: %w", err)
 	}
 	return nil
