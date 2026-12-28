@@ -187,7 +187,7 @@ func (c *Center) targetContainersForNode(nodeAddr string) []string {
 }
 
 // syncNodeContainers tells a node daemon which containers are bound by center
-// businesses; the daemon merges this set with its locally added containers.
+// businesses; the daemon adds them to its unified managed container list.
 func (c *Center) syncNodeContainers(d *Daemon) {
 	if d == nil {
 		return

@@ -16,37 +16,28 @@ func managedNames(d *Daemon) map[string]bool {
 	return out
 }
 
-func TestManualContainersSurviveCenterSyncAndRestart(t *testing.T) {
+func TestManagedContainersAreUnifiedAndNeverRemovedByCenterSync(t *testing.T) {
 	dir := t.TempDir()
 	d := New(Config{StateDir: dir}, nil)
 	d.markManagedContainer("manual-a")
-	d.replaceManagedContainers([]string{"center-a"})
+	d.mergeManagedContainers([]string{"center-a"})
 
 	names := managedNames(d)
 	if !names["manual-a"] || !names["center-a"] {
 		t.Fatalf("managed containers = %v, want manual-a and center-a", names)
 	}
 
-	// Removing a center target removes only the center-bound container.
-	d.replaceManagedContainers([]string{"center-b"})
+	// Center sync only adds/ensures containers; it never removes existing ones,
+	// and there is no local/center distinction.
+	d.mergeManagedContainers([]string{"center-b"})
 	names = managedNames(d)
-	if !names["manual-a"] || names["center-a"] || !names["center-b"] {
-		t.Fatalf("managed containers after sync = %v, want manual-a + center-b only", names)
+	if !names["manual-a"] || !names["center-a"] || !names["center-b"] {
+		t.Fatalf("managed containers after sync = %v, want all existing + center-b", names)
 	}
 
-	// A container that is both local and center-bound stays when center drops it.
-	d.markManagedContainer("shared")
-	d.replaceManagedContainers([]string{"center-b", "shared"})
-	d.replaceManagedContainers([]string{"center-b"})
-	names = managedNames(d)
-	if !names["shared"] {
-		t.Fatalf("shared local container was removed by center sync: %v", names)
-	}
-
-	// Persistence across restart preserves both source sets.
 	d2 := New(Config{StateDir: dir}, nil)
 	names2 := managedNames(d2)
-	if !names2["manual-a"] || !names2["shared"] || !names2["center-b"] || names2["center-a"] {
+	if !names2["manual-a"] || !names2["center-a"] || !names2["center-b"] {
 		t.Fatalf("reloaded managed containers = %v", names2)
 	}
 }

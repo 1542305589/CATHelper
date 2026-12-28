@@ -752,9 +752,9 @@ func (d *Daemon) handleDaemonContainersSync(w http.ResponseWriter, r *http.Reque
 		http.Error(w, `invalid body: {"containers":["name"]}`, http.StatusBadRequest)
 		return
 	}
-	d.replaceManagedContainers(req.Containers)
+	d.mergeManagedContainers(req.Containers)
 	go d.probeManagedContainers(context.Background())
-	writeJSON(w, map[string]any{"status": "ok", "containers": len(req.Containers)})
+	writeJSON(w, map[string]any{"status": "ok", "containers": len(d.containerCapabilitiesSnapshot())})
 }
 
 func (d *Daemon) handleDaemonContainersRefresh(w http.ResponseWriter, r *http.Request) {
