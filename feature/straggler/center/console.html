@@ -179,11 +179,14 @@ function render(list) {
         <td><button class="danger" onclick="removeTarget('${escJS(b.name)}','${escJS(t.node_addr)}','${escJS(t.container)}')">删除</button></td>
       </tr>`;
     }).join('');
-    const allHealthy = (b.targets || []).length > 0 && (b.targets || []).every(t => {
-      const d = (b.daemons || []).find(x => `${x.ip}:${x.port}` === t.node_addr);
-      return d && d.state === 'healthy';
-    });
-    const summary = `<span class="badge ${allHealthy ? 'healthy' : 'disconnected'}">${allHealthy ? '可触发' : '已冻结'}</span>`;
+    const targetStates = b.target_states || [];
+    const targetReady = ts => ts.node_state === 'healthy' &&
+      String(ts.container_status || '').toLowerCase() === 'running' &&
+      ts.container_checked && ts.container_ready && ts.dynolog_port > 0;
+    const allHealthy = targetStates.length > 0 && targetStates.every(targetReady);
+    const badTarget = targetStates.find(ts => !targetReady(ts));
+    const badReason = badTarget ? `${badTarget.node_addr}@${badTarget.container}: node=${badTarget.node_state}, container=${badTarget.container_status || 'unknown'}, checked=${badTarget.container_checked}, ready=${badTarget.container_ready}, dynolog_port=${badTarget.dynolog_port || 0}${badTarget.container_error ? ' (' + badTarget.container_error + ')' : ''}` : '';
+    const summary = `<span class="badge ${allHealthy ? 'healthy' : 'disconnected'}" title="${escAttr(badReason)}">${allHealthy ? '可触发' : '已冻结'}</span>`;
     const card = document.createElement('div');
     card.className = 'card';
     card.innerHTML = `

@@ -613,6 +613,7 @@ func (d *Daemon) handleDaemonStop(w http.ResponseWriter, r *http.Request) {
 // which this daemon reports op_metric. The response echoes collect_wait so the
 // center can compute the report timeout.
 func (d *Daemon) handleDaemonMatch(w http.ResponseWriter, r *http.Request) {
+	d.refreshContainerStates(r.Context())
 	var req struct {
 		CenterAddr     string `json:"center_addr"`
 		Key            string `json:"key"`

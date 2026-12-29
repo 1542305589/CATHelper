@@ -120,6 +120,20 @@ type daemonStatus struct {
 	ReportEtaMs int64  `json:"report_eta_ms,omitempty"`
 }
 
+// targetStatus is the web-visible runtime readiness of one business target
+// (node + container + in-container dynolog). The console uses it to decide
+// whether the business badge is 可触发 or 已冻结.
+type targetStatus struct {
+	NodeAddr         string `json:"node_addr"`
+	Container        string `json:"container"`
+	NodeState        string `json:"node_state"`
+	ContainerStatus  string `json:"container_status,omitempty"`
+	ContainerChecked bool   `json:"container_checked"`
+	ContainerReady   bool   `json:"container_ready"`
+	DynologPort      int    `json:"dynolog_port,omitempty"`
+	ContainerError   string `json:"container_error,omitempty"`
+}
+
 // businessStatus is the web-visible view of one business.
 type businessStatus struct {
 	Name                   string            `json:"name"`
@@ -147,6 +161,7 @@ type businessStatus struct {
 	DefaultThresholds      config.Thresholds `json:"default_thresholds"`     // factory defaults, for "restore defaults"
 	Daemons                []daemonStatus    `json:"daemons"`
 	Targets                []BusinessTarget  `json:"targets,omitempty"`
+	TargetStates           []targetStatus    `json:"target_states,omitempty"`
 }
 
 func daemonState(d *Daemon) string {
@@ -228,6 +243,20 @@ func (c *Center) businessStatusOfLocked(b *Business) businessStatus {
 		if d.collectWait > bs.CollectWait {
 			bs.CollectWait = d.collectWait
 		}
+	}
+	for _, t := range b.Targets {
+		ts := targetStatus{NodeAddr: t.NodeAddr, Container: t.Container, NodeState: "disconnected"}
+		if d := c.nodes[t.NodeAddr]; d != nil {
+			ts.NodeState = daemonState(d)
+			if cc, ok := d.containerCaps[t.Container]; ok {
+				ts.ContainerStatus = cc.ContainerStatus
+				ts.ContainerChecked = cc.Checked
+				ts.ContainerReady = cc.Ready
+				ts.DynologPort = cc.DynologPort
+				ts.ContainerError = cc.Error
+			}
+		}
+		bs.TargetStates = append(bs.TargetStates, ts)
 	}
 	return bs
 }
@@ -827,7 +856,7 @@ func (c *Center) handleBusinessTrigger(w http.ResponseWriter, r *http.Request) {
 	ready := c.businessReadyLocked(b)
 	c.mu.Unlock()
 	if !ready {
-		http.Error(w, "not all daemons healthy", http.StatusConflict)
+		http.Error(w, "not all targets ready (node matched, container Up, environment and dynolog ready)", http.StatusConflict)
 		return
 	}
 	go c.triggerBusinessMode(b, true, "manual")

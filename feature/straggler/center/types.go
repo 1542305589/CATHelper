@@ -45,15 +45,16 @@ type Daemon struct {
 // daemon for each managed container. The center uses it to decide whether a
 // business target is ready to trigger profiler collection.
 type containerCapabilities struct {
-	Container   string `json:"container"`
-	PythonVer   string `json:"python_version,omitempty"`
-	DynoOK      bool   `json:"dyno_ok"`
-	DynologOK   bool   `json:"dynolog_ok"`
-	MsmonitorOK bool   `json:"msmonitor_ok"`
-	Ready       bool   `json:"ready"`
-	Checked     bool   `json:"checked"`
-	Error       string `json:"error,omitempty"`
-	DynologPort int    `json:"dynolog_port,omitempty"`
+	Container       string `json:"container"`
+	ContainerStatus string `json:"container_status,omitempty"`
+	PythonVer       string `json:"python_version,omitempty"`
+	DynoOK          bool   `json:"dyno_ok"`
+	DynologOK       bool   `json:"dynolog_ok"`
+	MsmonitorOK     bool   `json:"msmonitor_ok"`
+	Ready           bool   `json:"ready"`
+	Checked         bool   `json:"checked"`
+	Error           string `json:"error,omitempty"`
+	DynologPort     int    `json:"dynolog_port,omitempty"`
 }
 
 // Addr returns "ip:port".

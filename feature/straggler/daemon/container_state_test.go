@@ -64,9 +64,27 @@ func TestRefreshContainerStatesClearsStoppedEnvironment(t *testing.T) {
 	}
 }
 
+func TestRefreshContainerStatesClearsMissingDynologReadiness(t *testing.T) {
+	d := New(Config{StateDir: t.TempDir()}, nil)
+	d.containerMgr = NewContainerManager(&fakeContainerRuntime{containerState: "running", dynologRunning: false}, t.TempDir(), nil)
+	d.markManagedContainer("worker-a")
+	d.containersMu.Lock()
+	d.containers["worker-a"] = ContainerCapabilities{
+		Container: "worker-a", Checked: true, Ready: true, DynoOK: true, DynologOK: true, MsmonitorOK: true,
+		PythonVersion: "3.12", DynologPort: 19001, ContainerStatus: "running",
+	}
+	d.containersMu.Unlock()
+
+	d.refreshContainerStates(context.Background())
+	caps := d.containerCapabilitiesSnapshot()[0]
+	if caps.ContainerStatus != "running" || caps.Ready || caps.DynologPort != 0 || caps.Error == "" {
+		t.Fatalf("running container without dynolog caps = %+v, want not ready with error", caps)
+	}
+}
+
 func TestMatchStatusIncludesContainerReadiness(t *testing.T) {
 	d := New(Config{StateDir: t.TempDir()}, nil)
-	d.containerMgr = NewContainerManager(&fakeContainerRuntime{}, t.TempDir(), nil)
+	d.containerMgr = NewContainerManager(&fakeContainerRuntime{dynologRunning: true}, t.TempDir(), nil)
 	d.markManagedContainer("manual-a")
 	d.containersMu.Lock()
 	d.containers["manual-a"] = ContainerCapabilities{

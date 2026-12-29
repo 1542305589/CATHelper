@@ -64,7 +64,7 @@ func TestTargetBusinessReadyAndStatusUseNodeRegistry(t *testing.T) {
 		matchState: "healthy", healthy: true,
 		reportEtaMs: 156_000, reportEtaAt: time.Now(),
 		containerCaps: map[string]containerCapabilities{
-			"straggler_test": {Container: "straggler_test", Checked: true, Ready: true, DynologPort: 19001},
+			"straggler_test": {Container: "straggler_test", ContainerStatus: "running", Checked: true, Ready: true, DynologPort: 19001},
 		},
 	}
 	b := &Business{
@@ -124,7 +124,7 @@ func TestNodeProbeStoresContainerReadiness(t *testing.T) {
 		d: d, key: "k", healthOK: true, protocolOK: true,
 		st: &matchStatusResp{
 			ProtocolVersion: protocol.Version, Role: protocol.DaemonRole, Matched: true,
-			Containers: []containerCapabilities{{Container: "worker-a", Checked: true, Ready: true, DynologPort: 19001}},
+			Containers: []containerCapabilities{{Container: "worker-a", ContainerStatus: "running", Checked: true, Ready: true, DynologPort: 19001}},
 		},
 	}
 	c.applyNodeProbeLocked(p)
@@ -148,7 +148,7 @@ func TestTargetBusinessRequiresReadyContainer(t *testing.T) {
 	node := &Daemon{
 		IP: "51.62.10.87", Port: 15424, matchState: "healthy", healthy: true,
 		containerCaps: map[string]containerCapabilities{
-			"worker-a": {Container: "worker-a", Checked: true, Ready: false, Error: "dynolog failed"},
+			"worker-a": {Container: "worker-a", ContainerStatus: "exited", Checked: true, Ready: false, Error: "dynolog failed"},
 		},
 	}
 	b := &Business{
@@ -166,7 +166,7 @@ func TestTargetBusinessRequiresReadyContainer(t *testing.T) {
 	}
 
 	c.mu.Lock()
-	node.containerCaps["worker-a"] = containerCapabilities{Container: "worker-a", Checked: true, Ready: true, DynologPort: 19001}
+	node.containerCaps["worker-a"] = containerCapabilities{Container: "worker-a", ContainerStatus: "running", Checked: true, Ready: true, DynologPort: 19001}
 	ready = c.businessReadyLocked(b)
 	c.mu.Unlock()
 	if !ready {

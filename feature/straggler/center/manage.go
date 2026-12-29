@@ -224,7 +224,7 @@ func (c *Center) businessReadyLocked(b *Business) bool {
 				return false
 			}
 			cc, ok := d.containerCaps[t.Container]
-			if !ok || !cc.Checked || !cc.Ready || cc.DynologPort <= 0 {
+			if !ok || cc.ContainerStatus != "running" || !cc.Checked || !cc.Ready || cc.DynologPort <= 0 {
 				return false
 			}
 		}

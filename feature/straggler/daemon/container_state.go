@@ -172,6 +172,27 @@ func (d *Daemon) refreshContainerStates(parent context.Context) {
 			caps.DynologOK = false
 			caps.MsmonitorOK = false
 			caps.DynologPort = 0
+		} else {
+			// Even a running container is not ready unless its dynolog process
+			// is actually alive. Do not install/start here; just reflect state.
+			running, actualPort := d.containerMgr.findDynologProcess(ctx, name)
+			if !running {
+				caps.Ready = false
+				caps.DynologPort = 0
+				if caps.Checked && caps.Error == "" {
+					caps.Error = "dynolog process not running"
+				}
+			} else {
+				if actualPort > 0 {
+					caps.DynologPort = actualPort
+				}
+				if caps.Checked && caps.DynoOK && caps.DynologOK && caps.MsmonitorOK && caps.DynologPort > 0 {
+					caps.Ready = true
+					if caps.Error == "dynolog process not running" {
+						caps.Error = ""
+					}
+				}
+			}
 		}
 		d.containers[name] = caps
 		d.containersMu.Unlock()
