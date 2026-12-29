@@ -489,13 +489,23 @@ def test_matmul_acl(cfg, tdef):
     dev = int(cfg.get("device", 0))
     iters = 10
     try:
-        outdir = msprof_profile(cfg, "matmul", "matmul", size, dt_name, dev, iters, "PipeUtilization")
-        try:
-            dur_us, count, r0 = msprof_rows(outdir, "matmul", iters)
-        finally:
-            shutil.rmtree(outdir, ignore_errors=True)
-        if dur_us <= 0:
-            raise RuntimeError("msprof did not capture MatMul kernel")
+        dur_us, count, r0 = 0.0, 0, None
+        last_err = None
+        for attempt in range(2):
+            try:
+                outdir = msprof_profile(cfg, "matmul", "matmul", size, dt_name, dev, iters, "PipeUtilization")
+                try:
+                    dur_us, count, r0 = msprof_rows(outdir, "matmul", iters)
+                finally:
+                    shutil.rmtree(outdir, ignore_errors=True)
+                if dur_us > 0:
+                    last_err = None
+                    break
+                raise RuntimeError("msprof did not capture MatMul kernel")
+            except Exception as e:
+                last_err = e
+        if last_err is not None:
+            raise last_err
         r0 = r0 or {}
         detail = {"size": size, "dtype": dt_name,
                   "kernel": r0.get("Op Name") or r0.get("Name", ""),
@@ -524,13 +534,23 @@ def test_sin_acl(cfg, tdef):
     dev = int(cfg.get("device", 0))
     iters = 10
     try:
-        outdir = msprof_profile(cfg, "sin", "sin", n, dt_name, dev, iters, "ArithmeticUtilization")
-        try:
-            dur_us, count, r0 = msprof_rows(outdir, "sin", iters)
-        finally:
-            shutil.rmtree(outdir, ignore_errors=True)
-        if dur_us <= 0:
-            raise RuntimeError("msprof did not capture Sin kernel")
+        dur_us, count, r0 = 0.0, 0, None
+        last_err = None
+        for attempt in range(2):
+            try:
+                outdir = msprof_profile(cfg, "sin", "sin", n, dt_name, dev, iters, "ArithmeticUtilization")
+                try:
+                    dur_us, count, r0 = msprof_rows(outdir, "sin", iters)
+                finally:
+                    shutil.rmtree(outdir, ignore_errors=True)
+                if dur_us > 0:
+                    last_err = None
+                    break
+                raise RuntimeError("msprof did not capture Sin kernel")
+            except Exception as e:
+                last_err = e
+        if last_err is not None:
+            raise last_err
         r0 = r0 or {}
         fops = num(r0.get("aiv_vector_fops"))
         r32 = num(r0.get("aiv_vec_fp32_ratio"))
@@ -572,14 +592,25 @@ def test_dmi_io(cfg, tdef, kind):
     res = result_base("d2d_cross" if kind == "d2d_cross" else kind, tdef, t0)
     dev = int(cfg.get("device", 0))
     peer = int(cfg.get("peer_device", dev + 1))
-    size = int(cfg.get("dmi_size_bytes") or (256 * 1024 * 1024))
+    size = int(cfg.get("io_size_bytes") or cfg.get("dmi_size_bytes") or (256 * 1024 * 1024))
     try:
-        if kind in ("h2d", "d2h"):
-            uni = acl_h2d_d2h(dev, size, kind, cfg)
-            method = "aclrtMemcpyAsync + aclrtEvent"
-        else:
-            uni = acl_d2d_cross(dev, peer, size, cfg)
-            method = "aclrtMemcpyAsync peer access + aclrtEvent"
+        last_err = None
+        uni = 0.0
+        method = ""
+        for attempt in range(2):
+            try:
+                if kind in ("h2d", "d2h"):
+                    uni = acl_h2d_d2h(dev, size, kind, cfg)
+                    method = "aclrtMemcpyAsync + aclrtEvent"
+                else:
+                    uni = acl_d2d_cross(dev, peer, size, cfg)
+                    method = "aclrtMemcpyAsync peer access + aclrtEvent"
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+        if last_err is not None:
+            raise last_err
         res.update(status="ok", metric="GB/s", unit="GB/s", value=round(uni, 3),
                    bandwidth_gbps=round(uni, 3),
                    data_source="aclrtMemcpyAsync（event）",
@@ -729,42 +760,6 @@ class _KernelInfoExt(ctypes.Structure):
         ("c", ctypes.c_uint64),
         ("d", ctypes.c_uint64),
     ]
-
-
-def _find_d2d_kernel():
-    cands = []
-    for root in [os.environ.get("ASCEND_HOME_PATH", ""),
-                 "/usr/local/Ascend/ascend-toolkit/latest",
-                 "/usr/local/Ascend/cann-8.5.0",
-                 "/usr/local/Ascend/nnae/latest",
-                 "/home/nf/cann-9.0.0"]:
-        if root:
-            cands.append(os.path.join(root, "aarch64-linux/lib64/d2d_bandwidth_test.o"))
-            cands.append(os.path.join(root, "lib64/d2d_bandwidth_test.o"))
-    for p in cands:
-        if os.path.exists(p):
-            return p
-    for root in ["/usr/local/Ascend", "/home/nf"]:
-        try:
-            for p in glob.glob(root + "/**/d2d_bandwidth_test.o", recursive=True):
-                if os.path.exists(p):
-                    return p
-        except Exception:
-            pass
-    return ""
-
-
-def _d2d_block_dim(acl, dev):
-    try:
-        fn = getattr(acl, "aclrtGetDeviceInfo", None)
-        if fn is not None:
-            v = ctypes.c_int64(0)
-            if fn(dev, 101, ctypes.byref(v)) == 0 and v.value > 0:
-                return int(v.value)
-    except Exception:
-        pass
-    # A3 has 24 AIC per die; A2 910B3 has 20 AIC per chip.
-    return 24 if _chips_per_card() >= 2 else 20
 
 
 def get_rt_kernel():
@@ -960,21 +955,35 @@ def acl_d2d_hbm_kernel(dev, cfg):
         bin_struct.version = 0
         bin_struct.data = ctypes.cast(kbuf, ctypes.c_void_p)
         bin_struct.length = len(kbytes)
-        bin_handle = ctypes.c_void_p()
-        r = rt.rtDevBinaryRegister(ctypes.byref(bin_struct), ctypes.byref(bin_handle))
-        if r != 0:
-            raise RuntimeError("rtDevBinaryRegister failed: %d" % r)
-        kie = _KernelInfoExt()
-        kie.name = b"d2d_hbm_read_bw"
-        kie.a = 85
-        kie.b = 39
-        kie.c = 39
-        kie.d = 0
-        stub_keepalive = ctypes.create_string_buffer(8)
-        stub = ctypes.cast(stub_keepalive, ctypes.c_void_p)
-        r = rt.rtFunctionRegister(bin_handle, stub, b"d2d_hbm_read_bw", ctypes.byref(kie), 0)
-        if r != 0:
-            raise RuntimeError("rtFunctionRegister failed: %d" % r)
+
+        def register_kernel():
+            bin_handle = ctypes.c_void_p()
+            r = rt.rtDevBinaryRegister(ctypes.byref(bin_struct), ctypes.byref(bin_handle))
+            if r != 0:
+                raise RuntimeError("rtDevBinaryRegister failed: %d" % r)
+            kie = _KernelInfoExt()
+            kie.name = b"d2d_hbm_read_bw"
+            kie.a = 85
+            kie.b = 39
+            kie.c = 39
+            kie.d = 0
+            stub_keepalive = ctypes.create_string_buffer(8)
+            stub = ctypes.cast(stub_keepalive, ctypes.c_void_p)
+            r = rt.rtFunctionRegister(bin_handle, stub, b"d2d_hbm_read_bw", ctypes.byref(kie), 0)
+            if r != 0:
+                raise RuntimeError("rtFunctionRegister failed: %d" % r)
+            return bin_handle, stub, stub_keepalive
+
+        try:
+            bin_handle, stub, stub_keepalive = register_kernel()
+        except RuntimeError as e:
+            # 507028 = ACL_ERROR_RT_KERNEL_DUPLICATE.  Clear any stale
+            # per-device kernel registration left by an earlier run.
+            if "507028" not in str(e):
+                raise
+            acl.aclrtResetDevice(dev)
+            acl.aclrtSetDevice(dev)
+            bin_handle, stub, stub_keepalive = register_kernel()
 
         args_bytes = struct.pack("<QIIII", x.value, size, chunk, loops, 0)
         args_buf = ctypes.create_string_buffer(args_bytes, len(args_bytes))
@@ -1041,157 +1050,22 @@ def acl_d2d_hbm_kernel(dev, cfg):
             acl.aclrtDestroyStream(stream)
         if x.value:
             acl.aclrtFree(x)
+        acl.aclrtResetDevice(dev)
 
 
-def acl_d2d_custom_kernel(dev, cfg):
-    """Launch ascend-dmi's D2dBw AI Core kernel directly via runtime API.
-
-    Mirrors ascend-dmi --bw -t d2d: d2d_bandwidth_test.o, blockDim=AIC count,
-    x=25.17GB/A2 20.97GB buffer filled with 0xFF, 128KB y buffer, and args
-    (x, y, 512, 512, blockDim, 2000).
-    """
-    kpath = _find_d2d_kernel()
-    if not kpath:
-        raise RuntimeError("d2d_bandwidth_test.o not found")
-    with open(kpath, "rb") as f:
-        kbytes = f.read()
-    acl = get_acl()
-    rt = get_rt_kernel()
-    acl.aclrtSetDevice(dev)
-    block_dim = _d2d_block_dim(acl, dev)
-    # Minimal HBM footprint while staying just above the L2 cache:
-    # A3 (24 AIC): d=21 -> 252MB; A2 (20 AIC): d=23 -> 230MB.
-    # Repeat launches amortize the per-launch overhead.
-    d_val = int(cfg.get("d2d_kernel_d") or (21 if block_dim >= 24 else 23))
-    repeats = max(1, int(cfg.get("d2d_kernel_repeats") or 20))
-    size = 2 * 512 * 512 * block_dim * d_val
-    stream = ctypes.c_void_p()
-    r = acl.aclrtCreateStream(ctypes.byref(stream))
-    if r != 0:
-        raise RuntimeError("aclrtCreateStream failed: %d" % r)
-    x = ctypes.c_void_p()
-    y = ctypes.c_void_p()
-    es = ctypes.c_void_p()
-    ee = ctypes.c_void_p()
+def test_d2d_same(cfg, tdef):
+    t0 = time.time()
+    res = result_base("d2d_same", tdef, t0)
+    dev = int(cfg.get("device", 0))
     try:
-        r = acl.aclrtMalloc(ctypes.byref(x), size, 0)
-        if r != 0:
-            raise RuntimeError("aclrtMalloc x failed: %d" % r)
-        r = acl.aclrtMalloc(ctypes.byref(y), 131072, 2)
-        if r != 0:
-            raise RuntimeError("aclrtMalloc y failed: %d" % r)
-        r = acl.aclrtMemset(x, size, 0xFF, size)
-        if r != 0:
-            raise RuntimeError("aclrtMemset x failed: %d" % r)
-
-        kbuf = ctypes.create_string_buffer(kbytes, len(kbytes))
-        bin_struct = _RtDevBinary()
-        bin_struct.magic = 0x43554245
-        bin_struct.version = 0
-        bin_struct.data = ctypes.cast(kbuf, ctypes.c_void_p)
-        bin_struct.length = len(kbytes)
-        bin_handle = ctypes.c_void_p()
-        r = rt.rtDevBinaryRegister(ctypes.byref(bin_struct), ctypes.byref(bin_handle))
-        if r != 0:
-            raise RuntimeError("rtDevBinaryRegister failed: %d" % r)
-
-        kie = _KernelInfoExt()
-        kie.name = b"d2d_bandwidth_test__kernel0"
-        kie.a = 85
-        kie.b = 39
-        kie.c = 39
-        kie.d = 0
-        stub_keepalive = ctypes.create_string_buffer(8)
-        stub = ctypes.cast(stub_keepalive, ctypes.c_void_p)
-        r = rt.rtFunctionRegister(bin_handle, stub,
-                                   b"acl_dynamic_d2d_bandwidth_test__kernel0",
-                                   ctypes.byref(kie), 0)
-        if r != 0:
-            raise RuntimeError("rtFunctionRegister failed: %d" % r)
-
-        args_bytes = struct.pack("<QQIIII", x.value, y.value, 512, 512, block_dim, d_val)
-        args_buf = ctypes.create_string_buffer(args_bytes, len(args_bytes))
-        args_ptr = ctypes.cast(args_buf, ctypes.c_void_p)
-        for _ in range(2):
-            r = rt.rtKernelLaunch(stub, block_dim, args_ptr, len(args_bytes), None, stream)
-            if r != 0:
-                raise RuntimeError("rtKernelLaunch warmup failed: %d" % r)
-        r = acl.aclrtSynchronizeStream(stream)
-        if r != 0:
-            raise RuntimeError("aclrtSynchronizeStream warmup failed: %d" % r)
-
-        r = acl.aclrtCreateEventWithFlag(ctypes.byref(es), 8)
-        if r != 0:
-            raise RuntimeError("aclrtCreateEventWithFlag failed: %d" % r)
-        r = acl.aclrtCreateEventWithFlag(ctypes.byref(ee), 8)
-        if r != 0:
-            raise RuntimeError("aclrtCreateEventWithFlag failed: %d" % r)
-        vals = []
-        for _ in range(5):
-            r = acl.aclrtRecordEvent(es, stream)
-            if r != 0:
-                raise RuntimeError("aclrtRecordEvent start failed: %d" % r)
-            for _ in range(repeats):
-                r = rt.rtKernelLaunch(stub, block_dim, args_ptr, len(args_bytes), None, stream)
-                if r != 0:
-                    raise RuntimeError("rtKernelLaunch failed: %d" % r)
-            r = acl.aclrtRecordEvent(ee, stream)
-            if r != 0:
-                raise RuntimeError("aclrtRecordEvent end failed: %d" % r)
-            r = acl.aclrtSynchronizeStream(stream)
-            if r != 0:
-                raise RuntimeError("aclrtSynchronizeStream failed: %d" % r)
-            ms = ctypes.c_float(0.0)
-            r = acl.aclrtEventElapsedTime(ctypes.byref(ms), es, ee)
-            if r != 0:
-                raise RuntimeError("aclrtEventElapsedTime failed: %d" % r)
-            vals.append(ms.value / repeats)
-        med = statistics.median(vals)
-        bw = size / (med / 1e3) / 1e9
-        detail = {
-            "size_bytes": size,
-            "device": dev,
-            "path": "same-device HBM",
-            "interface": "rtKernelLaunch(d2d_bandwidth_test__kernel0)",
-            "kernel_path": kpath,
-            "block_dim": block_dim,
-            "d": d_val,
-            "repeats": repeats,
-            "samples_us": [round(v * 1000.0, 3) for v in vals],
-            "hbm_mb": round(size / (1024.0 * 1024.0), 3),
-            "method": "rtKernelLaunch",
-        }
-        return bw, detail
-    finally:
-        if es.value:
-            acl.aclrtDestroyEvent(es)
-        if ee.value:
-            acl.aclrtDestroyEvent(ee)
-        if stream.value:
-            acl.aclrtDestroyStream(stream)
-        if x.value:
-            acl.aclrtFree(x)
-        if y.value:
-            acl.aclrtFree(y)
-
-
-def acl_d2d_same(dev, nbytes, cfg):
-    lib = get_acl()
-    lib.aclrtSetDevice(dev)
-    d0 = acl_malloc(lib, nbytes)
-    d1 = acl_malloc(lib, nbytes)
-    stream = ctypes.c_void_p()
-    lib.aclrtCreateStream(ctypes.byref(stream))
-    try:
-        lib.aclrtMemset(d0, nbytes, 0x3F, nbytes)
-        ms = acl_event_bandwidth(
-            lambda: lib.aclrtMemcpyAsync(d1, nbytes, d0, nbytes, 3, stream),
-            lib, stream, iters=10, trials=3, warmup=3, event_flag=0, agg="median")
-        return nbytes / (ms / 1e3) / 1e9
-    finally:
-        lib.aclrtDestroyStream(stream)
-        lib.aclrtFree(d0)
-        lib.aclrtFree(d1)
+        bw, detail = acl_d2d_hbm_kernel(dev, cfg)
+        res.update(status="ok", metric="GB/s", unit="GB/s", value=round(bw, 3),
+                   bandwidth_gbps=round(bw, 3),
+                   data_source="d2d kernel（D2dBw）", detail=detail)
+    except Exception as e:
+        res.update(error=repr(e), data_source="d2d kernel（D2dBw）")
+    res["duration_ms"] = int((time.time() - t0) * 1000)
+    return res
 
 
 def acl_d2d_cross(src_dev, dst_dev, nbytes, cfg):
@@ -1319,107 +1193,9 @@ def acl_d2d_cross_bidir(src_dev, dst_dev, nbytes, cfg, samples=5, warmup=10):
         lib.aclrtFree(b0)
 
 
-def parse_dmi_matrix(output):
-    """Parse ascend-dmi p2p matrix output -> (uni_dict, bidir_dict) keyed by (src,dst)."""
-    uni = {}
-    bidir = {}
-    cur = None
-    headers = None
-    for line in output.splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        low = s.lower()
-        if "unidirectional" in low and "matrix" in low:
-            cur = uni
-            headers = None
-            continue
-        if "bidirectional" in low and "matrix" in low:
-            cur = bidir
-            headers = None
-            continue
-        if cur is None:
-            continue
-        if s.upper().startswith("D\\D"):
-            parts = s.split()
-            headers = []
-            for p in parts[1:]:
-                try:
-                    headers.append(int(p))
-                except Exception:
-                    pass
-            continue
-        if headers is None:
-            continue
-        parts = s.split()
-        if len(parts) < 1 + len(headers):
-            continue
-        try:
-            row_dev = int(parts[0])
-        except Exception:
-            continue
-        for idx, col_dev in enumerate(headers):
-            if idx + 1 >= len(parts):
-                continue
-            v = parts[idx + 1]
-            if v == "***":
-                continue
-            try:
-                cur[(row_dev, int(col_dev))] = float(v)
-            except Exception:
-                pass
-    return uni, bidir
-
-
-def test_d2d_same(cfg, tdef):
-    t0 = time.time()
-    res = result_base("d2d_same", tdef, t0)
-    dev = int(cfg.get("device", 0))
-    nbytes = int(cfg.get("copy_size_mb") or 256) * 1024 * 1024
-    force = set(cfg.get("force_fallback_tests") or [])
-    d2d_hbm_err = ""
-    custom_err = ""
-    try:
-        if "d2d_same" not in force:
-            try:
-                hbm_bw, hbm_detail = acl_d2d_hbm_kernel(dev, cfg)
-                res.update(status="ok", metric="GB/s", unit="GB/s", value=round(hbm_bw, 3),
-                           bandwidth_gbps=round(hbm_bw, 3),
-                           data_source="d2d kernel（D2dBw）", detail=hbm_detail)
-                res["duration_ms"] = int((time.time() - t0) * 1000)
-                return res
-            except Exception as e:
-                d2d_hbm_err = repr(e)
-            try:
-                cbw, cdetail = acl_d2d_custom_kernel(dev, cfg)
-                res.update(status="ok", metric="GB/s", unit="GB/s", value=round(cbw, 3),
-                           bandwidth_gbps=round(cbw, 3),
-                           data_source="custom kernel（D2dBw）", detail=cdetail)
-                res["duration_ms"] = int((time.time() - t0) * 1000)
-                return res
-            except Exception as e:
-                custom_err = repr(e)
-        bw = acl_d2d_same(dev, nbytes, cfg)
-        detail = {"size_bytes": nbytes, "device": dev, "path": "same-device HBM",
-                  "interface": "aclrtMemcpyAsync", "timing": "aclrtEvent", "fallback": True,
-                  "d2d_hbm_kernel_error": d2d_hbm_err,
-                  "custom_kernel_error": custom_err}
-        res["data_source"] = "aclrtEvent（memcpy fallback）"
-        # Operator copy measures payload N/t (read N + write N); report HBM effective traffic 2N/t.
-        effective = bw * 2.0
-        detail["payload_gbps"] = round(bw, 3)
-        detail["effective_hbm_gbps"] = round(effective, 3)
-        res.update(status="ok", metric="GB/s", unit="GB/s", value=round(effective, 3),
-                   bandwidth_gbps=round(effective, 3), detail=detail)
-    except Exception as e:
-        res.update(error=repr(e))
-    res["duration_ms"] = int((time.time() - t0) * 1000)
-    return res
-
-
 def test_d2d_cross(cfg, tdef):
     t0 = time.time()
-    nbytes = int(cfg.get("dmi_size_bytes") or (256 * 1024 * 1024))
+    nbytes = int(cfg.get("io_size_bytes") or cfg.get("dmi_size_bytes") or (256 * 1024 * 1024))
     devices = cfg.get("devices") or []
     if not devices:
         d0 = cfg.get("device")
@@ -1446,17 +1222,23 @@ def test_d2d_cross(cfg, tdef):
 
     out_list = []
     for a, b in pairs:
-        try:
-            u = acl_d2d_cross(a, b, nbytes, cfg)
-            bi = acl_d2d_cross_bidir(a, b, nbytes, cfg)
-            d = {"method": "operator", "src_device": a, "dst_device": b, "size_bytes": nbytes,
-                 "interface": "aclrtMemcpyAsync + ACL_EVENT_TIME_LINE",
-                 "unidirectional_gbps": round(u, 3),
-                 "bidirectional_gbps": round(bi, 3)}
-            out_list.append(make_res(a, b, "ok", value=u, bidir=bi,
-                                     data_source="aclrtMemcpyAsync（event）", detail=d))
-        except Exception as e:
-            out_list.append(make_res(a, b, "error", error=repr(e),
+        last_err = None
+        for attempt in range(2):
+            try:
+                u = acl_d2d_cross(a, b, nbytes, cfg)
+                bi = acl_d2d_cross_bidir(a, b, nbytes, cfg)
+                d = {"method": "operator", "src_device": a, "dst_device": b, "size_bytes": nbytes,
+                     "interface": "aclrtMemcpyAsync + ACL_EVENT_TIME_LINE",
+                     "unidirectional_gbps": round(u, 3),
+                     "bidirectional_gbps": round(bi, 3)}
+                out_list.append(make_res(a, b, "ok", value=u, bidir=bi,
+                                         data_source="aclrtMemcpyAsync（event）", detail=d))
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+        if last_err is not None:
+            out_list.append(make_res(a, b, "error", error=repr(last_err),
                                      data_source="aclrtMemcpyAsync（event）",
                                      detail={"method": "operator"}))
     return out_list
@@ -1740,7 +1522,7 @@ def hccs_rt_child(role, local_ip, peer_ip, port, dev, nbytes, samples, sdid_arg=
             "uni_us": round(uni_us * 1000.0, 3),
             "bidir_us": round(bi_us * 1000.0, 3),
         }
-        print("HCCS_RT_JSON " + json.dumps(out), flush=True)
+        return out
     finally:
         rt.rtIpcCloseMemory(remote_src)
         rt.rtIpcDestroyMemoryName(name_buf)
@@ -1750,88 +1532,6 @@ def hccs_rt_child(role, local_ip, peer_ip, port, dev, nbytes, samples, sdid_arg=
         acl.aclrtResetDevice(dev)
         acl.aclFinalize()
         conn.close()
-
-
-def run_hccs_rt_fallback(local_ip, peer_ip, src_dev, dst_dev, nbytes, samples, timeout):
-    script_path = os.path.abspath(__file__)
-    try:
-        with open(script_path, "r", encoding="utf-8") as f:
-            script_text = f.read()
-    except Exception as e:
-        return None, "read helper script failed: %r" % e
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.bind((local_ip, 0))
-        port = s.getsockname()[1]
-        s.close()
-    except Exception:
-        port = 20000 + (os.getpid() % 10000)
-    srv_common = ["--hccs-rt-local-ip", local_ip,
-                  "--hccs-rt-peer-ip", peer_ip,
-                  "--hccs-rt-port", str(port),
-                  "--hccs-rt-size", str(nbytes),
-                  "--hccs-rt-samples", str(samples)]
-    srv_cmd = [sys.executable, script_path, "--hccs-rt-role", "server",
-               "--hccs-rt-dev", str(src_dev)] + srv_common
-    try:
-        srv = subprocess.Popen(srv_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True)
-    except Exception as e:
-        return None, "start local runtime IPC helper failed: %r" % e
-
-    remote_path = "/tmp/catperf_hccs_rt_%d.py" % int(time.time() * 1000)
-    cli_common = ["--hccs-rt-local-ip", peer_ip,
-                  "--hccs-rt-peer-ip", local_ip,
-                  "--hccs-rt-port", str(port),
-                  "--hccs-rt-size", str(nbytes),
-                  "--hccs-rt-samples", str(samples)]
-    cli_cmd = ["python3", remote_path, "--hccs-rt-role", "client",
-               "--hccs-rt-dev", str(dst_dev)] + cli_common
-    py_cmd = " ".join(shlex.quote(x) for x in cli_cmd)
-    remote_cmd = "cat > %s && %s; rc=$?; rm -f %s; exit $rc" % (
-        shlex.quote(remote_path), py_cmd, shlex.quote(remote_path))
-    target = ("root@" if hasattr(os, "geteuid") and os.geteuid() == 0 else "") + peer_ip
-    ssh = shutil.which("ssh") or "/usr/bin/ssh"
-    cli_out = cli_err = ""
-    cli_rc = -1
-    try:
-        p = subprocess.run([ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
-                            target, remote_cmd],
-                           input=script_text, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, text=True, timeout=timeout)
-        cli_rc, cli_out, cli_err = p.returncode, p.stdout, p.stderr
-    except Exception as e:
-        cli_err = repr(e)
-    try:
-        if cli_rc != 0:
-            srv.kill()
-            srv_out, srv_err = srv.communicate()
-        else:
-            srv_out, srv_err = srv.communicate(timeout=min(timeout, 30))
-    except subprocess.TimeoutExpired:
-        srv.kill()
-        srv_out, srv_err = srv.communicate()
-        srv_err = (srv_err or "") + " timeout"
-    srv_rc = srv.returncode
-
-    def parse_out(text):
-        for line in (text or "").splitlines():
-            if line.startswith("HCCS_RT_JSON "):
-                try:
-                    return json.loads(line[len("HCCS_RT_JSON "):])
-                except Exception:
-                    return None
-        return None
-
-    sj = parse_out(srv_out)
-    cj = parse_out(cli_out)
-    if sj is None or cj is None:
-        return None, ("runtime IPC fallback failed (server rc=%s client rc=%s, "
-                      "srv=%s, cli=%s)") % (
-            srv_rc, cli_rc,
-            (srv_err or srv_out or "")[-300:],
-            (cli_err or cli_out or "")[-300:])
-    return (sj, cj), ""
 
 
 def test_hccs_cross(cfg, tdef):
@@ -1854,46 +1554,39 @@ def test_hccs_cross(cfg, tdef):
     if not local_ip or not peer_ip:
         return fail("hccs local/peer IP not configured", status="skipped")
 
-    rt_pair, rt_err = run_hccs_rt_fallback(local_ip, peer_ip, src_dev, dst_dev,
-                                           size, et, timeout)
-    if not rt_pair:
-        return fail("runtime IPC failed: %s" % rt_err)
-    sj, cj = rt_pair
-    # Launch rank0 is server; rank1 is client. Each rank pulls from the peer's
-    # exported source buffer. Keep the same direction mapping as before:
-    # uni(0->1) = rank1 local pull; uni(1->0) = rank0 local pull;
-    # bidir(0<->1) = rank0 local; bidir(1<->0) = rank1 local.
-    u_ab = float(cj.get("uni_gbps") or 0.0)
-    bi_ab = float(sj.get("bidir_gbps") or 0.0)
-    u_ba = float(sj.get("uni_gbps") or 0.0)
-    bi_ba = float(cj.get("bidir_gbps") or 0.0)
-    if u_ab <= 0 or bi_ab <= 0 or u_ba <= 0 or bi_ba <= 0:
-        return fail("runtime IPC returned incomplete values")
-    detail_base = {
-        "method": "runtime_ipc_pull", "tool": "rtIpc+aclrtMemcpyAsync",
-        "local_ip": local_ip, "peer_ip": peer_ip,
-        "src_device": src_dev, "dst_device": dst_dev,
-        "size_bytes": size, "execute_times": et,
-        "server": sj, "client": cj,
-    }
-    out_list = []
-    for src_rank, sdev, dst_rank, ddev, u, bi in [
-        (0, src_dev, 1, dst_dev, u_ab, bi_ab),
-        (1, dst_dev, 0, src_dev, u_ba, bi_ba),
-    ]:
+    role = (cfg.get("hccs_role") or "").strip().lower()
+    port = int(cfg.get("hccs_port") or 0)
+    if role in ("server", "client"):
+        if port <= 0:
+            return fail("hccs role port not configured", status="skipped")
+        rt_dev = int(cfg.get("hccs_rt_dev") if cfg.get("hccs_rt_dev") is not None else src_dev)
+        try:
+            out = hccs_rt_child(role, local_ip, peer_ip, port, rt_dev, size, et, -1)
+        except Exception as e:
+            return fail("runtime IPC failed: %r" % (e,))
+        uni = float(out.get("uni_gbps") or 0.0)
+        bi = float(out.get("bidir_gbps") or 0.0)
+        if uni <= 0 or bi <= 0:
+            return fail("runtime IPC returned incomplete values")
+        detail = {
+            "method": "runtime_ipc_pull", "tool": "rtIpc+aclrtMemcpyAsync",
+            "local_ip": local_ip, "peer_ip": peer_ip, "port": port,
+            "size_bytes": size, "execute_times": et,
+            "role": role, "device": rt_dev,
+            "uni_gbps": round(uni, 3), "bidir_gbps": round(bi, 3),
+            "uni_us": out.get("uni_us"), "bidir_us": out.get("bidir_us"),
+            "sdid": out.get("sdid"),
+        }
         r = result_base("hccs_cross", tdef, t0)
-        d = dict(detail_base)
-        d.update(src_rank=src_rank, dst_rank=dst_rank,
-                 src_device=sdev, dst_device=ddev,
-                 unidirectional_gbps=round(u, 3), bidirectional_gbps=round(bi, 3))
         r.update(status="ok", metric="GB/s", unit="GB/s",
-                 value=round(u, 3), bandwidth_gbps=round(u, 3),
+                 value=round(uni, 3), bandwidth_gbps=round(uni, 3),
                  bidirectional_gbps=round(bi, 3),
-                 device=sdev, peer_device=ddev,
-                 data_source="rtIpc+aclrtMemcpyAsync（event）", detail=d)
+                 device=rt_dev, peer_device=-1,
+                 data_source="rtIpc+aclrtMemcpyAsync（event）", detail=detail)
         r["duration_ms"] = int((time.time() - t0) * 1000)
-        out_list.append(r)
-    return out_list
+        return [r]
+
+    return fail("hccs role not configured", status="skipped")
 
 
 def parse_hccs_output(output):
@@ -1947,25 +1640,17 @@ def parse_perftest_bw(output):
             scale = 1048576.0
         elif "MB/sec" in s:
             scale = 1e6
-        if not s or s.startswith("#") or s.startswith("-"):
+        # Only parse actual perftest result rows.  Metadata lines such as
+        # "TX depth : 128" must not be treated as 128 MB/sec.
+        m = re.match(r"^(\d+)\s+(\d+)\s+([0-9.eE+-]+)\s+([0-9.eE+-]+)", s)
+        if not m:
             continue
-        # Typical row: #bytes  #iterations  BW peak[MB/sec]  BW average[MB/sec]  MsgRate[Mpps]
-        parts = s.split()
-        if len(parts) >= 4:
-            try:
-                b = float(parts[3])
-                if b > best:
-                    best = b
-            except Exception:
-                pass
-        m = re.search(r"(\d+(?:\.\d+)?)\s*(MiB/sec|MB/sec|GB/sec)", s)
-        if m:
-            v = float(m.group(1))
-            unit = m.group(2)
-            if unit == "GB/sec":
-                v *= 1000.0
-            if v > best:
-                best = v
+        try:
+            b = float(m.group(4))
+        except Exception:
+            continue
+        if b > best:
+            best = b
     return best, scale
 
 

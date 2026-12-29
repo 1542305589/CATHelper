@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -325,7 +326,7 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 					Tests: nodeTests, Device: -1, PeerDevice: -1, RoceDev: -1,
 					MatMulSize: req.MatMulSize, MatMulDType: req.MatMulDType,
 					SinElements: req.SinElements, SinDType: req.SinDType,
-					CopySizeMB: req.CopySizeMB, DmiSizeBytes: req.DmiSizeBytes,
+					MemcpyFallbackMB: req.MemcpyFallbackMB, IoSizeBytes: req.IoSizeBytes,
 					TimeoutSec: perfTimeoutSec(req.TimeoutSec),
 				}
 				if req.Device != nil {
@@ -363,20 +364,20 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Cross-node HCCS (A3 super pod): runtime IPC pull path.
+	// Cross-node HCCS (A3 super pod): center dispatches rank0/rank1 to both daemons.
 	if wantHCCS {
-		launchIdx, peerIdx := -1, -1
+		serverIdx, clientIdx := -1, -1
 		for i, pi := range infos {
 			if pi.err != nil || !isA3Node(pi.info) {
 				continue
 			}
-			if launchIdx < 0 {
-				launchIdx = i
-			} else if peerIdx < 0 {
-				peerIdx = i
+			if serverIdx < 0 {
+				serverIdx = i
+			} else if clientIdx < 0 {
+				clientIdx = i
 			}
 		}
-		if launchIdx >= 0 && peerIdx >= 0 {
+		if serverIdx >= 0 && clientIdx >= 0 {
 			srcDev, dstDev := 0, 0
 			if req.HCCSSrcDev != nil {
 				srcDev = *req.HCCSSrcDev
@@ -384,67 +385,124 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 			if req.HCCSDstDev != nil {
 				dstDev = *req.HCCSDstDev
 			}
-			runHCCS := func(launchNodeIdx, peerNodeIdx, sDev, dDev int) (map[int][]perf.TestResult, string) {
-				cfg := perf.NodeConfig{
+			nextHCCSPort := func() int {
+				return 22000 + int(time.Now().UnixNano()/1e6%20000)
+			}
+			runHCCS := func(serverNodeIdx, clientNodeIdx, sDev, dDev, port int) (map[int][]perf.TestResult, string) {
+				srvCfg := perf.NodeConfig{
 					Tests: []string{"hccs_cross"}, Device: -1, PeerDevice: -1, RoceDev: -1,
-					HCCSLocalIP: daemons[launchNodeIdx].IP,
-					HCCSPeerIP:  daemons[peerNodeIdx].IP,
-					HCCSSrcDev:  sDev, HCCSDstDev: dDev,
+					HCCSLocalIP: daemons[serverNodeIdx].IP,
+					HCCSPeerIP:  daemons[clientNodeIdx].IP,
+					HCCSRole:    "server", HCCSPort: port, HCCSRtDev: sDev,
+					HCCSSrcDev: sDev, HCCSDstDev: dDev,
 					HCCSSize: req.HCCSSize, HCCSExecTimes: req.HCCSExecTimes,
 					TimeoutSec: perfTimeoutSec(req.TimeoutSec),
 				}
-				nr := c.perfDaemonRun(ctx, daemons[launchNodeIdx], cfg,
-					time.Duration(perfTimeoutSec(req.TimeoutSec)+60)*time.Second)
+				cliCfg := srvCfg
+				cliCfg.HCCSLocalIP = daemons[clientNodeIdx].IP
+				cliCfg.HCCSPeerIP = daemons[serverNodeIdx].IP
+				cliCfg.HCCSRole = "client"
+				cliCfg.HCCSRtDev = dDev
+				srvCh := make(chan perf.NodeResult, 1)
+				cliCh := make(chan perf.NodeResult, 1)
+				timeout := time.Duration(perfTimeoutSec(req.TimeoutSec)+60) * time.Second
+				go func() {
+					srvCh <- c.perfDaemonRun(ctx, daemons[serverNodeIdx], srvCfg, timeout)
+				}()
+				time.Sleep(500 * time.Millisecond)
+				go func() {
+					cliCh <- c.perfDaemonRun(ctx, daemons[clientNodeIdx], cliCfg, timeout)
+				}()
+				srvRes := <-srvCh
+				cliRes := <-cliCh
+
+				detailNumber := func(d map[string]any, key string) float64 {
+					if d == nil {
+						return 0
+					}
+					switch v := d[key].(type) {
+					case float64:
+						return v
+					case int:
+						return float64(v)
+					case int64:
+						return float64(v)
+					}
+					return 0
+				}
+				findOK := func(nr perf.NodeResult, role string) (perf.TestResult, string) {
+					if nr.Error != "" {
+						return perf.TestResult{}, nr.Error
+					}
+					for _, t := range nr.Tests {
+						if t.ID == "hccs_cross" && t.Status == "ok" {
+							return t, ""
+						}
+					}
+					for _, t := range nr.Tests {
+						if t.ID == "hccs_cross" && t.Error != "" {
+							return perf.TestResult{}, t.Error
+						}
+					}
+					return perf.TestResult{}, role + " result missing"
+				}
+				srvTest, srvErr := findOK(srvRes, "server")
+				cliTest, cliErr := findOK(cliRes, "client")
+				if srvErr != "" || cliErr != "" {
+					msg := srvErr
+					if msg == "" {
+						msg = cliErr
+					}
+					return nil, msg
+				}
+				uAB := detailNumber(cliTest.Detail, "uni_gbps")
+				biAB := detailNumber(srvTest.Detail, "bidir_gbps")
+				uBA := detailNumber(srvTest.Detail, "uni_gbps")
+				biBA := detailNumber(cliTest.Detail, "bidir_gbps")
+				if uAB <= 0 || biAB <= 0 || uBA <= 0 || biBA <= 0 {
+					return nil, "runtime IPC returned incomplete values"
+				}
+				round3 := func(v float64) float64 { return math.Round(v*1000) / 1000 }
+				makeResult := func(srcRank, dstRank, sDev, dDev, peerNodeIdx int, u, bi float64) perf.TestResult {
+					d := map[string]any{
+						"method": "runtime_ipc_pull", "tool": "rtIpc+aclrtMemcpyAsync",
+						"local_ip":   daemons[serverNodeIdx].IP,
+						"peer_ip":    daemons[clientNodeIdx].IP,
+						"src_device": sDev, "dst_device": dDev,
+						"size_bytes":    req.HCCSSize,
+						"execute_times": req.HCCSExecTimes,
+						"server":        srvTest.Detail, "client": cliTest.Detail,
+						"src_rank": srcRank, "dst_rank": dstRank,
+						"unidirectional_gbps": round3(u),
+						"bidirectional_gbps":  round3(bi),
+					}
+					return perf.TestResult{
+						ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类",
+						Component:  "HCCS 带宽（跨机）",
+						DataSource: "rtIpc+aclrtMemcpyAsync（event）",
+						Status:     "ok", Metric: "GB/s", Unit: "GB/s",
+						Value: round3(u), BandwidthGBps: round3(u),
+						BidirectionalGBps: round3(bi),
+						Device:            sDev, PeerDevice: dDev,
+						PeerNode: daemons[peerNodeIdx].Addr(),
+						Detail:   d,
+					}
+				}
 				byNode := map[int][]perf.TestResult{}
-				got := false
-				okCount := 0
-				errMsg := nr.Error
-				for _, t := range nr.Tests {
-					if t.ID != "hccs_cross" {
-						continue
-					}
-					got = true
-					if t.Status == "ok" {
-						okCount++
-					} else if errMsg == "" {
-						errMsg = t.Error
-						if errMsg == "" {
-							errMsg = t.Status
-						}
-					}
-					srcRank := 0
-					if t.Detail != nil {
-						if v, ok := t.Detail["src_rank"].(float64); ok {
-							srcRank = int(v)
-						}
-					}
-					if srcRank == 1 {
-						t.PeerNode = daemons[launchNodeIdx].Addr()
-						byNode[peerNodeIdx] = append(byNode[peerNodeIdx], t)
-					} else {
-						t.PeerNode = daemons[peerNodeIdx].Addr()
-						byNode[launchNodeIdx] = append(byNode[launchNodeIdx], t)
-					}
-				}
-				if !got || okCount == 0 {
-					if errMsg == "" {
-						errMsg = "hccs_cross result missing"
-					}
-					return byNode, errMsg
-				}
+				byNode[serverNodeIdx] = append(byNode[serverNodeIdx],
+					makeResult(0, 1, sDev, dDev, clientNodeIdx, uAB, biAB))
+				byNode[clientNodeIdx] = append(byNode[clientNodeIdx],
+					makeResult(1, 0, dDev, sDev, serverNodeIdx, uBA, biBA))
 				return byNode, ""
 			}
-
-			byNode, errMsg := runHCCS(launchIdx, peerIdx, srcDev, dstDev)
+			byNode, errMsg := runHCCS(serverIdx, clientIdx, srcDev, dstDev, nextHCCSPort())
 			if errMsg != "" {
-				// Launch node may lack SSH trust to peer; retry with peer as
-				// launch node (results still carry both ordered directions).
-				if byNode2, errMsg2 := runHCCS(peerIdx, launchIdx, dstDev, srcDev); errMsg2 == "" {
+				if byNode2, errMsg2 := runHCCS(serverIdx, clientIdx, srcDev, dstDev, nextHCCSPort()); errMsg2 == "" {
 					byNode, errMsg = byNode2, ""
 				}
 			}
 			if errMsg != "" {
-				results[launchIdx] = append(results[launchIdx], perf.TestResult{
+				results[serverIdx] = append(results[serverIdx], perf.TestResult{
 					ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类",
 					Component: "HCCS 带宽（跨机）", DataSource: "rtIpc+aclrtMemcpyAsync",
 					Status: "error", Device: -1, PeerDevice: -1, Error: errMsg,
@@ -464,6 +522,10 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		writePerfCanceled(w, ctx)
+		return
 	}
 
 	if runRoce {
@@ -494,6 +556,79 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 			}
 			portCursor := basePort
 
+			nextPort := func() int {
+				port := portCursor
+				portCursor++
+				if port > 65535 {
+					port = basePort + (port-basePort)%1000
+				}
+				return port
+			}
+
+			runBatch := func(serverNodeIdx, clientNodeIdx int, batch []rocePair) []perf.TestResult {
+				serverInfo := infos[serverNodeIdx].info
+				srvJobs := make([]perf.RoceJob, 0, len(batch))
+				cliJobs := make([]perf.RoceJob, 0, len(batch))
+				for _, p := range batch {
+					port := nextPort()
+					srvJobs = append(srvJobs, perf.RoceJob{
+						Role: "server", Dev: p.dstDev, Port: port,
+						Size: roceSize, Duration: roceDur,
+					})
+					cliJobs = append(cliJobs, perf.RoceJob{
+						Role: "client", Dev: p.srcDev, PeerIP: serverInfo.RoceIPs[p.dstDev],
+						Port: port, Size: roceSize, Duration: roceDur,
+					})
+				}
+				srvCfg := perf.NodeConfig{
+					Tests: []string{"roce"}, Device: -1, PeerDevice: -1, RoceDev: -1,
+					RocePort: basePort, RoceSize: roceSize, RoceDuration: roceDur,
+					RoceRole: "server", RoceJobs: srvJobs,
+					TimeoutSec: perfTimeoutSec(req.TimeoutSec),
+				}
+				cliCfg := srvCfg
+				cliCfg.RoceRole = "client"
+				cliCfg.RoceJobs = cliJobs
+				srvCh := make(chan perf.NodeResult, 1)
+				cliCh := make(chan perf.NodeResult, 1)
+				go func() {
+					srvCh <- c.perfDaemonRun(ctx, daemons[serverNodeIdx], srvCfg,
+						time.Duration(roceDur+40)*time.Second)
+				}()
+				time.Sleep(4 * time.Second)
+				go func() {
+					cliCh <- c.perfDaemonRun(ctx, daemons[clientNodeIdx], cliCfg,
+						time.Duration(roceDur+40)*time.Second)
+				}()
+				_ = <-srvCh
+				cliRes := <-cliCh
+				byDev := map[int]perf.TestResult{}
+				for _, t := range cliRes.Tests {
+					if t.ID == "roce" {
+						byDev[t.Device] = t
+					}
+				}
+				out := make([]perf.TestResult, 0, len(batch))
+				for _, p := range batch {
+					t, ok := byDev[p.srcDev]
+					if !ok {
+						t = perf.TestResult{
+							ID: "roce", Name: "hccn_tool roce_test", Category: "网络类",
+							Component: "RoCE 带宽", DataSource: "hccn_tool",
+							Status: "error", Device: p.srcDev,
+							Error: "roce client result missing",
+						}
+						if cliRes.Error != "" {
+							t.Error = cliRes.Error
+						}
+					}
+					t.PeerNode = daemons[serverNodeIdx].Addr()
+					t.PeerDevice = p.dstDev
+					out = append(out, t)
+				}
+				return out
+			}
+
 			runDirection := func(serverNodeIdx, clientNodeIdx int) []perf.TestResult {
 				serverInfo := infos[serverNodeIdx].info
 				clientInfo := infos[clientNodeIdx].info
@@ -502,68 +637,24 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 				batches := rocePairBatches(clientDevs, serverDevs)
 				out := make([]perf.TestResult, 0, len(clientDevs)*len(serverDevs))
 				for _, batch := range batches {
-					srvJobs := make([]perf.RoceJob, 0, len(batch))
-					cliJobs := make([]perf.RoceJob, 0, len(batch))
-					for _, p := range batch {
-						port := portCursor
-						portCursor++
-						if port > 65535 {
-							port = basePort + (port-basePort)%1000
-						}
-						srvJobs = append(srvJobs, perf.RoceJob{
-							Role: "server", Dev: p.dstDev, Port: port,
-							Size: roceSize, Duration: roceDur,
-						})
-						cliJobs = append(cliJobs, perf.RoceJob{
-							Role: "client", Dev: p.srcDev, PeerIP: serverInfo.RoceIPs[p.dstDev],
-							Port: port, Size: roceSize, Duration: roceDur,
-						})
-					}
-					srvCfg := perf.NodeConfig{
-						Tests: []string{"roce"}, Device: -1, PeerDevice: -1, RoceDev: -1,
-						RocePort: basePort, RoceSize: roceSize, RoceDuration: roceDur,
-						RoceRole: "server", RoceJobs: srvJobs,
-						TimeoutSec: perfTimeoutSec(req.TimeoutSec),
-					}
-					cliCfg := srvCfg
-					cliCfg.RoceRole = "client"
-					cliCfg.RoceJobs = cliJobs
-					srvCh := make(chan perf.NodeResult, 1)
-					cliCh := make(chan perf.NodeResult, 1)
-					go func() {
-						srvCh <- c.perfDaemonRun(ctx, daemons[serverNodeIdx], srvCfg,
-							time.Duration(roceDur+40)*time.Second)
-					}()
-					time.Sleep(4 * time.Second)
-					go func() {
-						cliCh <- c.perfDaemonRun(ctx, daemons[clientNodeIdx], cliCfg,
-							time.Duration(roceDur+40)*time.Second)
-					}()
-					_ = <-srvCh
-					cliRes := <-cliCh
-					byDev := map[int]perf.TestResult{}
-					for _, t := range cliRes.Tests {
-						if t.ID == "roce" {
-							byDev[t.Device] = t
+					res := runBatch(serverNodeIdx, clientNodeIdx, batch)
+					failedPairs := make([]rocePair, 0)
+					failedIdx := make([]int, 0)
+					for i, p := range batch {
+						if i >= len(res) || res[i].Status != "ok" {
+							failedPairs = append(failedPairs, p)
+							failedIdx = append(failedIdx, i)
 						}
 					}
-					for _, p := range batch {
-						t, ok := byDev[p.srcDev]
-						if !ok {
-							t = perf.TestResult{
-								ID: "roce", Name: "hccn_tool roce_test", Category: "网络类",
-								Component: "RoCE 带宽", DataSource: "hccn_tool",
-								Status: "error", Device: p.srcDev,
-								Error: "roce client result missing",
-							}
-							if cliRes.Error != "" {
-								t.Error = cliRes.Error
+					if len(failedPairs) > 0 && ctx.Err() == nil {
+						retry := runBatch(serverNodeIdx, clientNodeIdx, failedPairs)
+						for j, idx := range failedIdx {
+							if j < len(retry) {
+								res[idx] = retry[j]
 							}
 						}
-						t.PeerNode = daemons[serverNodeIdx].Addr()
-						t.PeerDevice = p.dstDev
-						out = append(out, t)
 					}
+					out = append(out, res...)
 				}
 				return out
 			}

@@ -161,10 +161,6 @@
             <option value="fp16">FP16</option>
           </select>
         </label>
-        <label>MatMul size <input id="perfMatmulSize" type="number" value="8192"></label>
-        <label>Sin elements <input id="perfSinElements" type="number" value="67108864"></label>
-        <label>Copy MB <input id="perfCopySizeMB" type="number" value="256"></label>
-        <label>IO 测试字节数 <input id="perfDmiSizeBytes" type="number" value="268435456"></label>
       </div>
       <div class="perf-row" style="margin-top:10px">
         <button class="primary" id="btnPerfRun" onclick="runPerfTests()">开始压测</button>
@@ -630,10 +626,6 @@ async function runPerfTests() {
       tests,
       matmul_dtype: $('perfMatmulDtype').value,
       sin_dtype: $('perfSinDtype').value,
-      matmul_size: Number($('perfMatmulSize').value),
-      sin_elements: Number($('perfSinElements').value),
-      copy_size_mb: Number($('perfCopySizeMB').value),
-      dmi_size_bytes: Number($('perfDmiSizeBytes').value),
     };
     const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/run`, {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)

@@ -57,10 +57,6 @@
             <option value="fp16">FP16</option>
           </select>
         </label>
-        <label>MatMul size <input id="matmulSize" type="number" value="8192"></label>
-        <label>Sin elements <input id="sinElements" type="number" value="67108864"></label>
-        <label>Copy MB <input id="copySizeMB" type="number" value="256"></label>
-        <label>IO 测试字节数 <input id="dmiSizeBytes" type="number" value="268435456"></label>
       </div>
       <div class="row" style="margin-top:10px">
         <button class="primary" id="btnRun" onclick="runTests()">开始压测</button>
@@ -155,10 +151,6 @@ async function runTests() {
       tests,
       matmul_dtype: $('matmulDtype') ? $('matmulDtype').value : 'fp16',
       sin_dtype: $('sinDtype') ? $('sinDtype').value : 'fp32',
-      matmul_size: Number($('matmulSize').value),
-      sin_elements: Number($('sinElements').value),
-      copy_size_mb: Number($('copySizeMB').value),
-      dmi_size_bytes: Number($('dmiSizeBytes').value),
     };
     const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/run`, {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
