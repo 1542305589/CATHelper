@@ -24,11 +24,13 @@ import (
 var perfHTML []byte
 
 type perfRunState struct {
-	Running    bool      `json:"running"`
-	RunID      string    `json:"run_id,omitempty"`
-	StartedAt  time.Time `json:"started_at,omitempty"`
-	FinishedAt time.Time `json:"finished_at,omitempty"`
-	Tests      []string  `json:"tests,omitempty"`
+	Running    bool               `json:"running"`
+	RunID      string             `json:"run_id,omitempty"`
+	StartedAt  time.Time          `json:"started_at,omitempty"`
+	FinishedAt time.Time          `json:"finished_at,omitempty"`
+	Tests      []string           `json:"tests,omitempty"`
+	Stopped    bool               `json:"stopped,omitempty"`
+	cancel     context.CancelFunc `json:"-"`
 }
 
 var (
@@ -255,6 +257,8 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		// RoCE needs a node pair; skip roce below instead of failing the whole run.
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 3600*time.Second)
+	defer cancel()
 	perfRunMu.Lock()
 	if st := perfRuns[name]; st != nil && st.Running {
 		perfRunMu.Unlock()
@@ -262,19 +266,17 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	runID := time.Now().Format("20060102-150405.000")
-	perfRuns[name] = &perfRunState{Running: true, RunID: runID, StartedAt: time.Now(), Tests: valid}
+	perfRuns[name] = &perfRunState{Running: true, RunID: runID, StartedAt: time.Now(), Tests: valid, cancel: cancel}
 	perfRunMu.Unlock()
 	defer func() {
 		perfRunMu.Lock()
 		if st := perfRuns[name]; st != nil && st.RunID == runID {
 			st.Running = false
 			st.FinishedAt = time.Now()
+			st.cancel = nil
 		}
 		perfRunMu.Unlock()
 	}()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3600*time.Second)
-	defer cancel()
 	start := time.Now()
 
 	// Collect node environment info concurrently.
@@ -288,6 +290,10 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		}(i, d)
 	}
 	infoWG.Wait()
+	if ctx.Err() != nil {
+		writePerfCanceled(w, ctx)
+		return
+	}
 
 	// Split tests: per-node tests run once through operator/runtime methods;
 	// roce and cross-node HCCS use node pairs.
@@ -351,6 +357,10 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 	// All per-node tests run once through the operator/runtime methods.
 	if len(computeTests) > 0 {
 		appendBatch(runBatch(computeTests))
+	}
+	if ctx.Err() != nil {
+		writePerfCanceled(w, ctx)
+		return
 	}
 
 	// Cross-node HCCS (A3 super pod): runtime IPC pull path.
@@ -573,6 +583,12 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A stopped/canceled run must not produce or overwrite a report.
+	if ctx.Err() != nil {
+		writePerfCanceled(w, ctx)
+		return
+	}
+
 	// Build node results.
 	round := &perf.Round{
 		ID:         runID,
@@ -608,6 +624,39 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, round)
+}
+
+func writePerfCanceled(w http.ResponseWriter, ctx context.Context) {
+	if ctx.Err() == context.Canceled {
+		http.Error(w, "perf test stopped", http.StatusConflict)
+		return
+	}
+	http.Error(w, "perf test timed out: "+ctx.Err().Error(), http.StatusGatewayTimeout)
+}
+
+// handlePerfStop cancels the in-flight perf run for a business. The canceled
+// run exits without saving a new result/report, so the previous report stays.
+func (c *Center) handlePerfStop(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	c.mu.Lock()
+	b := c.biz[name]
+	c.mu.Unlock()
+	if b == nil {
+		http.Error(w, "business not found", http.StatusNotFound)
+		return
+	}
+	perfRunMu.Lock()
+	st := perfRuns[name]
+	if st == nil || !st.Running || st.cancel == nil {
+		perfRunMu.Unlock()
+		writeJSON(w, map[string]string{"status": "idle"})
+		return
+	}
+	st.Stopped = true
+	cancel := st.cancel
+	perfRunMu.Unlock()
+	cancel()
+	writeJSON(w, map[string]string{"status": "stopping"})
 }
 
 func (c *Center) savePerfRound(round *perf.Round) error {

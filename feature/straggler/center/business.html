@@ -28,6 +28,7 @@
   button:hover:not(:disabled) { border-color:var(--primary); color:var(--primary); }
   button:disabled { opacity:.5; cursor:not-allowed; }
   button.primary { background:var(--primary); border-color:var(--primary); color:#fff; }
+  button.danger { background:var(--red); border-color:var(--red); color:#fff; }
   input { border:1px solid var(--border); border-radius:8px; padding:6px 10px; font-size:13px; width:96px; }
   input[type="datetime-local"] { width:190px; min-width:190px; }
   #kpiRangeWrap label { display:inline-flex; align-items:center; gap:6px; font-size:13px; white-space:nowrap; }
@@ -391,42 +392,113 @@ function selectedPerfTests() {
   return [...document.querySelectorAll('.perfTestCb:checked')].map(x => x.value);
 }
 let perfPollTimer = null;
+let perfStopping = false;
+let perfRunRequestActive = false;
+function stopPerfPolling() {
+  if (perfPollTimer) {
+    clearInterval(perfPollTimer);
+    perfPollTimer = null;
+  }
+}
+function setPerfButton(running) {
+  const btn = $('btnPerfRun');
+  if (!btn) return;
+  if (running) {
+    btn.textContent = '停止压测';
+    btn.classList.remove('primary');
+    btn.classList.add('danger');
+    btn.disabled = perfStopping;
+    btn.onclick = stopPerfTests;
+  } else {
+    btn.textContent = '开始压测';
+    btn.classList.remove('danger');
+    btn.classList.add('primary');
+    btn.disabled = false;
+    btn.onclick = runPerfTests;
+  }
+}
+function finishPerfRunUI(stopped) {
+  stopPerfPolling();
+  perfStopping = false;
+  setPerfButton(false);
+  $('perfStatus').textContent = '';
+  if (stopped) {
+    toast('压测已停止', true);
+  } else {
+    loadPerfLatest();
+    loadPerfReport();
+    toast('压测完成', true);
+  }
+}
+function startPerfPolling() {
+  if (perfPollTimer) return;
+  perfPollTimer = setInterval(async () => {
+    try {
+      const r = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/status`);
+      if (!r.ok) return;
+      const st = await r.json();
+      if (!st.running) {
+        if (perfStopping) {
+          finishPerfRunUI(true);
+        } else if (!perfRunRequestActive) {
+          finishPerfRunUI(false);
+        }
+      }
+    } catch (e) {}
+  }, 1000);
+}
 async function checkPerfStatus() {
   try {
     const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/status`);
     if (!resp.ok) return;
     const st = await resp.json();
     if (st.running) {
-      $('btnPerfRun').disabled = true;
-      $('perfStatus').textContent = '压测进行中…' + (st.started_at ? '（开始于 ' + st.started_at + '）' : '');
-      if (!perfPollTimer) {
-        perfPollTimer = setInterval(async () => {
-          try {
-            const r2 = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/status`);
-            const st2 = await r2.json();
-            if (!st2.running) {
-              clearInterval(perfPollTimer);
-              perfPollTimer = null;
-              $('btnPerfRun').disabled = false;
-              $('perfStatus').textContent = '';
-              await loadPerfLatest();
-              loadPerfReport();
-              toast('压测完成', true);
-            }
-          } catch (e) {}
-        }, 2000);
+      setPerfButton(true);
+      $('perfStatus').textContent = perfStopping
+        ? '正在停止压测…'
+        : ('压测进行中…' + (st.started_at ? '（开始于 ' + st.started_at + '）' : ''));
+      startPerfPolling();
+    } else if (perfStopping) {
+      finishPerfRunUI(true);
+    } else {
+      stopPerfPolling();
+      setPerfButton(false);
+      if ($('perfStatus').textContent.startsWith('压测进行中') || $('perfStatus').textContent.startsWith('正在停止')) {
+        $('perfStatus').textContent = '';
       }
-    } else if (!perfPollTimer) {
-      $('btnPerfRun').disabled = false;
-      if ($('perfStatus').textContent.startsWith('压测进行中')) $('perfStatus').textContent = '';
     }
   } catch (e) {}
+}
+async function stopPerfTests() {
+  if (perfStopping) return;
+  perfStopping = true;
+  setPerfButton(true);
+  $('perfStatus').textContent = '正在停止压测…';
+  try {
+    const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/stop`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+    });
+    if (!resp.ok) {
+      toast('停止失败: ' + await resp.text(), false);
+      perfStopping = false;
+      setPerfButton(true);
+      return;
+    }
+    await checkPerfStatus();
+  } catch (e) {
+    toast('停止失败: ' + e, false);
+    perfStopping = false;
+    setPerfButton(true);
+  }
 }
 async function runPerfTests() {
   const tests = selectedPerfTests();
   if (!tests.length) { toast('请至少选择一个测试项目', false); return; }
-  $('btnPerfRun').disabled = true;
+  perfStopping = false;
+  perfRunRequestActive = true;
+  setPerfButton(true);
   $('perfStatus').textContent = '压测中（多节点采集/计算可能需要几十秒）…';
+  startPerfPolling();
   let alreadyRunning = false;
   try {
     const body = {
@@ -441,6 +513,7 @@ async function runPerfTests() {
     const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/run`, {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
     });
+    if (perfStopping) return;
     if (!resp.ok) {
       if (resp.status === 409) {
         alreadyRunning = true;
@@ -452,13 +525,16 @@ async function runPerfTests() {
       return;
     }
     const round = await resp.json();
+    if (perfStopping) return;
     renderPerfRound(round);
     toast('压测完成: ' + round.id, true);
   } catch (e) {
-    toast('压测失败: ' + e, false);
+    if (!perfStopping) toast('压测失败: ' + e, false);
   } finally {
-    if (!alreadyRunning) {
-      $('btnPerfRun').disabled = false;
+    perfRunRequestActive = false;
+    if (!perfStopping && !alreadyRunning) {
+      stopPerfPolling();
+      setPerfButton(false);
       $('perfStatus').textContent = '';
     }
   }
@@ -1323,6 +1399,7 @@ $('btnThresholdsDefault').onclick = () => {
 });
 
 initPerfCatalog();
+setPerfButton(false);
 loadPerfLatest();
 checkPerfStatus();
 refresh();
