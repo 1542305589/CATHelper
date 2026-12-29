@@ -62,7 +62,7 @@
 
 <div class="wrap">
   <div class="card">
-    <h2>节点守护进程（一个节点一个）</h2>
+    <h2>节点列表</h2>
     <div class="body">
       <div class="row">
         <input id="nodeIp" placeholder="节点 IP">
@@ -75,7 +75,7 @@
   </div>
 
   <div class="card">
-    <h2>添加业务</h2>
+    <h2>业务列表</h2>
     <div class="body">
       <div class="row">
         <input id="bizName" placeholder="业务名称">
@@ -86,10 +86,9 @@
       </div>
       <div class="muted mt">KPI 检测周期默认 60s；某设备某指标需连续达到配置的异常次数（默认 5 次 active 检测异常）才写入报告并触发 profiler。</div>
       <div class="muted mt">目标格式：ip:port@container，可逗号分隔多个；只支持宿主机守护进程 + 节点容器目标。</div>
+      <div id="list" class="mt"></div>
     </div>
   </div>
-
-  <div id="list"></div>
 </div>
 
 <div id="kpiModal" class="modal">
@@ -199,7 +198,7 @@ function render(list) {
       </div>
       <div class="body" style="display:${expanded.has(b.name) ? '' : 'none'}">
         <table>
-          <thead><tr><th>守护进程@容器名</th><th>等待完成采集时间</th><th>操作</th></tr></thead>
+          <thead><tr><th>节点@容器名</th><th>等待完成采集时间</th><th>操作</th></tr></thead>
           <tbody>${targetRows || '<tr><td colspan="3" class="muted">暂无容器</td></tr>'}</tbody>
         </table>
         <div class="row mt">
