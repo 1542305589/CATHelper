@@ -183,7 +183,7 @@ function renderRound(round) {
   if (!sums.length) { $('summaryBody').innerHTML = '<div class="muted">暂无数据</div>'; }
   else {
     $('summaryBody').innerHTML = `<table><thead><tr>
-      <th>类别</th><th>算子名称</th><th>压测部件</th><th>节点数</th><th>有效样本数</th><th>均值</th><th>中位数</th><th>最小</th><th>最大</th><th>标准差</th><th>说明</th>
+      <th>类别</th><th>算子名称</th><th>压测部件</th><th>节点数</th><th>有效样本数</th><th>均值</th><th>中位数</th><th>最小</th><th>最大</th><th>标准差</th><th>测试用例说明</th>
     </tr></thead><tbody>` + sums.map(s => `<tr>
       <td>${esc(s.category)}</td><td><b>${esc(s.name)}</b></td><td>${esc(s.component)}</td>
       <td>${s.nodes}</td><td>${s.ok}</td><td>${s.mean}</td><td>${s.median}</td>

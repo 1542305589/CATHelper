@@ -68,21 +68,24 @@ func TestGenerateHTMLNewReportLayout(t *testing.T) {
 		"10.0.0.1, 10.0.0.2",
 		"<h2>跨节点汇总</h2>",
 		"<th>类别</th><th>算子名称</th><th>压测部件</th>",
-		"<th>说明</th>",
+		"<th>测试用例说明</th>",
 		"<h2>指标热力图</h2>",
+		"hm-sw slow-deep", "hm-sw slow-light", "hm-sw fast-light", "hm-sw fast-deep",
 		"aclnnMatmul", "aclnnSin", "aclrtMemcpyAsync", "rtIpc+aclrtMemcpyAsync",
 		"d2d_hbm_read_bw", "HCCS 带宽（机内）·单向", "HCCS 带宽（机内）·双向",
 		"AICore", "VectorCore",
 		"data-tip=", "源 device 0 → 对端 device 1", "值：100.000 TFLOPS",
-		"hsl(28", "hsl(210",
+		"hsl(28", "hsl(210", ".hm-cell{min-width:58px;height:38px;border-radius:0;",
+		".hm-matrix{border:1px solid var(--border);border-radius:8px;padding:10px;background:#fff;overflow-x:auto;",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("report HTML missing %q", want)
 		}
 	}
 	for _, gone := range []string{
-		"节点/Device 明细", "测试方法说明", "轮次信息", "数据来源</th>", "慢节点</th>",
+		"<header>", "节点/Device 明细", "测试方法说明", "轮次信息", "数据来源</th>", "慢节点</th>",
 		"<th>测试</th>", "<th>部件</th>", "AIVector", "AICore（Cube）", "SIO 带宽",
+		"慢节点（低于中位数 90%", "非慢节点（越快颜色越深）", "none-dot",
 	} {
 		if strings.Contains(html, gone) {
 			t.Errorf("report HTML still contains old content %q", gone)
@@ -90,5 +93,50 @@ func TestGenerateHTMLNewReportLayout(t *testing.T) {
 	}
 	if strings.Contains(html, "10.0.0.1:15424") {
 		t.Errorf("basic info/heatmap labels should not expose :port")
+	}
+}
+
+func TestPairHeatmapsStackTargetNodeDevices(t *testing.T) {
+	for _, testID := range []string{"hccs_cross", "roce"} {
+		round := &Round{
+			ID: "pair-multi", Business: "biz",
+			Nodes: []NodeResult{{Node: "10.0.0.1:15424", Devices: []int{0}}},
+		}
+		for _, peer := range []string{"10.0.0.2:15424", "10.0.0.3:15424", "10.0.0.4:15424"} {
+			for dev := 0; dev < 8; dev++ {
+				round.Nodes[0].Tests = append(round.Nodes[0].Tests, TestResult{
+					ID: testID, Status: "ok", Device: 0,
+					PeerNode: peer, PeerDevice: dev,
+					Value: float64(100 + dev), Unit: "GB/s",
+				})
+			}
+		}
+		round.Summary = Summarize(round)
+		var s Summary
+		for _, cur := range round.Summary {
+			if cur.ID == testID {
+				s = cur
+				break
+			}
+		}
+		if s.ID == "" {
+			t.Fatalf("%s summary not produced", testID)
+		}
+		html := pairHeatmaps(round, s, heatStatsFor(round, s))
+		if !strings.Contains(html, "源节点 10.0.0.1") {
+			t.Errorf("%s: missing source node title", testID)
+		}
+		if got := strings.Count(html, `<th class="hm-col">`); got != 24 {
+			t.Errorf("%s: columns = %d, want 24 stacked target-node devices", testID, got)
+		}
+		idx2 := strings.Index(html, `<th class="hm-group" colspan="8">10.0.0.2</th>`)
+		idx3 := strings.Index(html, `<th class="hm-group" colspan="8">10.0.0.3</th>`)
+		idx4 := strings.Index(html, `<th class="hm-group" colspan="8">10.0.0.4</th>`)
+		if idx2 < 0 || idx3 < 0 || idx4 < 0 || idx2 >= idx3 || idx3 >= idx4 {
+			t.Errorf("%s: target node groups not ordered/grouped correctly: idx2=%d idx3=%d idx4=%d", testID, idx2, idx3, idx4)
+		}
+		if !strings.Contains(html, "对端节点 10.0.0.4/device 7") {
+			t.Errorf("%s: missing target device tooltip", testID)
+		}
 	}
 }

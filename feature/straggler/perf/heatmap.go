@@ -36,6 +36,7 @@ type heatKey struct {
 type hmAxis struct {
 	key   string
 	label string
+	group string
 }
 
 type heatCell struct {
@@ -151,13 +152,39 @@ func escAttr(s string) string {
 
 func renderHeatTable(corner string, rows, cols []hmAxis, cells map[heatKey]heatCell, st heatStats) string {
 	var sb strings.Builder
-	sb.WriteString(`<table class="hm-table"><thead><tr><th class="hm-corner">`)
-	sb.WriteString(esc(corner))
-	sb.WriteString(`</th>`)
+	sb.WriteString(`<table class="hm-table"><thead>`)
+	grouped := false
 	for _, c := range cols {
-		sb.WriteString(`<th class="hm-col">` + esc(c.label) + `</th>`)
+		if c.group != "" {
+			grouped = true
+			break
+		}
 	}
-	sb.WriteString(`</tr></thead><tbody>`)
+	if grouped {
+		sb.WriteString(`<tr><th class="hm-corner" rowspan="2">` + esc(corner) + `</th>`)
+		for i := 0; i < len(cols); {
+			j := i + 1
+			for j < len(cols) && cols[j].group == cols[i].group {
+				j++
+			}
+			sb.WriteString(fmt.Sprintf(`<th class="hm-group" colspan="%d">%s</th>`, j-i, esc(cols[i].group)))
+			i = j
+		}
+		sb.WriteString(`</tr><tr>`)
+		for _, c := range cols {
+			sb.WriteString(`<th class="hm-col">` + esc(c.label) + `</th>`)
+		}
+		sb.WriteString(`</tr>`)
+	} else {
+		sb.WriteString(`<tr><th class="hm-corner">`)
+		sb.WriteString(esc(corner))
+		sb.WriteString(`</th>`)
+		for _, c := range cols {
+			sb.WriteString(`<th class="hm-col">` + esc(c.label) + `</th>`)
+		}
+		sb.WriteString(`</tr>`)
+	}
+	sb.WriteString(`</thead><tbody>`)
 	for _, r := range rows {
 		sb.WriteString(`<tr><th class="hm-row">` + esc(r.label) + `</th>`)
 		for _, c := range cols {
@@ -326,7 +353,8 @@ func pairHeatmaps(round *Round, s Summary, st heatStats) string {
 	var matrices []string
 	for _, g := range groups {
 		devSet := map[int]bool{}
-		peerLabels := map[string]string{}
+		peerKeys := map[string]bool{}
+		peerDevByHost := map[string]map[int]bool{}
 		cells := map[heatKey]heatCell{}
 		for _, t := range g.tests {
 			if t.Device < 0 {
@@ -334,23 +362,26 @@ func pairHeatmaps(round *Round, s Summary, st heatStats) string {
 			}
 			srcDev := t.Device
 			devSet[srcDev] = true
-			var peerKey, peerLabel, peerTip string
+			var peerKey, peerTip string
 			if base == "d2d_cross" {
 				if t.PeerDevice < 0 {
 					continue
 				}
 				peerKey = fmt.Sprintf("dev%d", t.PeerDevice)
-				peerLabel = peerKey
 				peerTip = fmt.Sprintf("对端 device %d", t.PeerDevice)
+				peerKeys[peerKey] = true
 			} else {
 				if t.PeerNode == "" || t.PeerDevice < 0 {
 					continue
 				}
-				peerKey = fmt.Sprintf("%s/dev%d", nodeHost(t.PeerNode), t.PeerDevice)
-				peerLabel = peerKey
-				peerTip = fmt.Sprintf("对端节点 %s/device %d", nodeHost(t.PeerNode), t.PeerDevice)
+				peerHost := nodeHost(t.PeerNode)
+				peerKey = fmt.Sprintf("%s/dev%d", peerHost, t.PeerDevice)
+				peerTip = fmt.Sprintf("对端节点 %s/device %d", peerHost, t.PeerDevice)
+				if peerDevByHost[peerHost] == nil {
+					peerDevByHost[peerHost] = map[int]bool{}
+				}
+				peerDevByHost[peerHost][t.PeerDevice] = true
 			}
-			peerLabels[peerKey] = peerLabel
 			key := heatKey{row: fmt.Sprintf("dev%d", srcDev), col: peerKey}
 			val := summaryMetricValue(t, base, bidir)
 			if t.Status == "ok" && val > 0 {
@@ -388,11 +419,33 @@ func pairHeatmaps(round *Round, s Summary, st heatStats) string {
 		for _, d := range devices {
 			rows = append(rows, hmAxis{key: fmt.Sprintf("dev%d", d), label: fmt.Sprintf("dev%d", d)})
 		}
-		cols := make([]hmAxis, 0, len(peerLabels))
-		for k := range peerLabels {
-			cols = append(cols, hmAxis{key: k, label: peerLabels[k]})
+		cols := make([]hmAxis, 0)
+		if base == "d2d_cross" {
+			for k := range peerKeys {
+				cols = append(cols, hmAxis{key: k, label: k})
+			}
+			sort.Slice(cols, func(i, j int) bool { return cols[i].label < cols[j].label })
+		} else {
+			peerHosts := make([]string, 0, len(peerDevByHost))
+			for host := range peerDevByHost {
+				peerHosts = append(peerHosts, host)
+			}
+			sort.Strings(peerHosts)
+			for _, host := range peerHosts {
+				ds := make([]int, 0, len(peerDevByHost[host]))
+				for d := range peerDevByHost[host] {
+					ds = append(ds, d)
+				}
+				sort.Ints(ds)
+				for _, d := range ds {
+					cols = append(cols, hmAxis{
+						key:   fmt.Sprintf("%s/dev%d", host, d),
+						label: fmt.Sprintf("dev%d", d),
+						group: host,
+					})
+				}
+			}
 		}
-		sort.Slice(cols, func(i, j int) bool { return cols[i].label < cols[j].label })
 		if len(rows) == 0 || len(cols) == 0 {
 			continue
 		}
@@ -405,8 +458,12 @@ func pairHeatmaps(round *Round, s Summary, st heatStats) string {
 			}
 		}
 		table := renderHeatTable("源 \\ 对端", rows, cols, cells, st)
-		matrices = append(matrices, `<div class="hm-matrix"><div class="hm-matrix-title">节点 `+
-			esc(nodeHost(g.nodeKey))+`</div>`+table+`</div>`)
+		title := "节点 " + nodeHost(g.nodeKey)
+		if base != "d2d_cross" {
+			title = "源节点 " + nodeHost(g.nodeKey)
+		}
+		matrices = append(matrices, `<div class="hm-matrix"><div class="hm-matrix-title">`+
+			esc(title)+`</div>`+table+`</div>`)
 	}
 	if len(matrices) == 0 {
 		return ""

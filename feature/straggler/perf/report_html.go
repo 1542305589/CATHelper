@@ -15,37 +15,37 @@ func GenerateHTML(round *Round) string {
 <style>
 :root{--bg:#f4f5f7;--card:#fff;--border:#e2e4e8;--text:#1f2328;--muted:#6b7280;--primary:#2563eb;--green:#16a34a;--amber:#d97706;--red:#dc2626}
 *{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text)}
-header{background:var(--card);border-bottom:1px solid var(--border);padding:12px 20px;display:flex;align-items:center;gap:12px}
-header h1{font-size:16px;margin:0}.wrap{max-width:1280px;margin:0 auto;padding:16px 20px;display:flex;flex-direction:column;gap:16px}
+.wrap{max-width:1280px;margin:0 auto;padding:16px 20px;display:flex;flex-direction:column;gap:16px}
 .card{background:var(--card);border:1px solid var(--border);border-radius:10px}.card>h2{font-size:13px;margin:0;padding:10px 14px;border-bottom:1px solid var(--border);font-weight:600}
 .body{padding:12px 14px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px}
 th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border);white-space:nowrap}th{color:var(--muted);font-weight:600}
 .muted{color:var(--muted);font-size:12px}.ok{color:var(--green);font-weight:600}.slow{color:var(--red);font-weight:600}
 .kv{display:grid;grid-template-columns:140px 1fr;gap:6px 12px;margin:0;font-size:13px}.kv dt{color:var(--muted)}.kv dd{margin:0;word-break:break-word}
 .note-cell{white-space:normal!important;min-width:240px;color:var(--muted);font-size:12px}
-.hm-legend{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin:0 0 14px;font-size:12px;color:var(--muted)}
-.hm-legend span{display:inline-flex;align-items:center;gap:5px}
-.hm-legend i{display:inline-block;width:14px;height:10px;border-radius:3px}
-.hm-legend .slow-dot{background:hsl(28 88% 52%)}.hm-legend .fast-dot{background:hsl(210 75% 68%)}.hm-legend .none-dot{background:#e5e7eb}
+.hm-legend{display:flex;align-items:center;gap:0;margin:0 0 14px;font-size:12px;color:var(--muted)}
+.hm-legend-label{font-size:12px;color:var(--muted)}
+.hm-legend-label:first-child{margin-right:8px}.hm-legend-label:last-child{margin-left:8px}
+.hm-sw{display:inline-block;width:32px;height:14px;border-radius:0}
+.hm-sw.slow-deep{background:hsl(28 88% 30%)}.hm-sw.slow-light{background:hsl(28 88% 72%)}
+.hm-sw.fast-light{background:hsl(210 75% 88%)}.hm-sw.fast-deep{background:hsl(210 75% 40%)}
 .hm-block{margin:0 0 20px}.hm-block:last-child{margin-bottom:0}
 .hm-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin:0 0 8px}
 .hm-head h3{margin:0;font-size:13px}.hm-sub{font-size:12px;color:var(--muted)}
 .hm-scroll{overflow:visible;padding-bottom:2px}
 .hm-matrix-grid{display:grid;grid-template-columns:1fr;gap:14px}
-.hm-matrix{border:1px solid var(--border);border-radius:8px;padding:10px;background:#fff;overflow:visible;width:100%}
+.hm-matrix{border:1px solid var(--border);border-radius:8px;padding:10px;background:#fff;overflow-x:auto;overflow-y:hidden;width:100%}
 .hm-matrix-title{font-size:12px;font-weight:600;margin:0 0 6px;color:var(--text)}
 .hm-table{width:auto;min-width:0;border-collapse:separate;border-spacing:3px;font-size:12px}
 .hm-table th,.hm-table td{border:0;padding:0;white-space:nowrap;background:transparent}
 .hm-corner,.hm-col,.hm-row{color:var(--muted);font-weight:500;font-size:11px;padding:2px 4px!important}
+.hm-group{text-align:center!important;color:var(--text)!important;font-weight:600!important;font-size:11px!important;padding:2px 4px!important;border-bottom:1px solid var(--border)!important}
 .hm-row{text-align:right!important}.hm-col{text-align:center!important}
 .hm-td{min-width:58px}
-.hm-cell{min-width:58px;height:38px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:12px;cursor:default;padding:0 6px;transition:filter .12s,transform .12s}
+.hm-cell{min-width:58px;height:38px;border-radius:0;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:12px;cursor:default;padding:0 6px;transition:filter .12s,transform .12s}
 .hm-cell:hover{filter:brightness(1.05);transform:scale(1.04);position:relative;z-index:2;box-shadow:0 2px 8px rgba(15,23,42,.18)}
 .hm-cell.empty{background:#f1f3f5;color:#9ca3af;font-weight:400}
 .hm-tip{position:fixed;display:none;pointer-events:none;z-index:9999;background:rgba(17,24,39,.95);color:#fff;font-size:12px;line-height:1.55;padding:7px 10px;border-radius:6px;white-space:pre-line;max-width:380px;box-shadow:0 6px 20px rgba(15,23,42,.25)}
-</style></head><body><header><h1>压测报告</h1><span class="muted">`)
-	sb.WriteString(esc(round.Business))
-	sb.WriteString(`</span></header><div class="wrap">`)
+</style></head><body><div class="wrap">`)
 
 	nodeIPs := make([]string, 0, len(round.Nodes))
 	seenNodes := map[string]bool{}
@@ -83,7 +83,7 @@ th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border);whit
 		summaries = Summarize(round)
 	}
 	sb.WriteString(`<div class="card"><h2>跨节点汇总</h2><div class="body"><table><thead><tr>
-<th>类别</th><th>算子名称</th><th>压测部件</th><th>节点数</th><th>有效样本数</th><th>均值</th><th>中位数</th><th>最小</th><th>最大</th><th>标准差</th><th>说明</th>
+<th>类别</th><th>算子名称</th><th>压测部件</th><th>节点数</th><th>有效样本数</th><th>均值</th><th>中位数</th><th>最小</th><th>最大</th><th>标准差</th><th>测试用例说明</th>
 </tr></thead><tbody>`)
 	for _, s := range summaries {
 		note := s.Note
@@ -100,7 +100,7 @@ th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border);whit
 	sb.WriteString(`</tbody></table></div></div>`)
 
 	sb.WriteString(`<div class="card"><h2>指标热力图</h2><div class="body">`)
-	sb.WriteString(`<div class="hm-legend"><span><i class="slow-dot"></i>慢节点（低于中位数 90%，越慢颜色越深）</span><span><i class="fast-dot"></i>非慢节点（越快颜色越深）</span><span><i class="none-dot"></i>无数据/异常</span></div>`)
+	sb.WriteString(`<div class="hm-legend"><span class="hm-legend-label">数值低</span><i class="hm-sw slow-deep"></i><i class="hm-sw slow-light"></i><i class="hm-sw fast-light"></i><i class="hm-sw fast-deep"></i><span class="hm-legend-label">数值高</span></div>`)
 	sb.WriteString(generateHeatmapsHTML(round))
 	sb.WriteString(`</div></div>`)
 
