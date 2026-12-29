@@ -121,7 +121,7 @@ func (c *Center) perfDataDir(business string) string {
 
 // perfHealthyDaemonsLocked resolves the business's target nodes (or legacy
 // embedded daemons) and keeps only healthy matched nodes. Perf tests run on the
-// host daemon because ascend-dmi / hccn_tool live on the host. Caller holds c.mu.
+// host daemon because hccn_tool / NPU device access live on the host. Caller holds c.mu.
 func (c *Center) perfHealthyDaemonsLocked(b *Business) []*Daemon {
 	all := c.businessDaemonsLocked(b)
 	out := make([]*Daemon, 0, len(all))
@@ -289,64 +289,26 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 	}
 	infoWG.Wait()
 
-	// Split tests: compute/other tests run once; dmi-capable IO tests use a
-	// per-test method hierarchy (ascend-dmi -> operator) coordinated across ALL
-	// nodes, so a runtime failure on any node forces every node to retest.
+	// Split tests: per-node tests run once through operator/runtime methods;
+	// roce and cross-node HCCS use node pairs.
 	computeTests := make([]string, 0, len(valid))
-	dmiTests := make([]string, 0, 3)
 	runRoce := false
-	wantD2D := false
 	wantHCCS := false
 	for _, id := range valid {
 		switch id {
 		case "roce":
 			runRoce = true
-		case "d2d_cross":
-			wantD2D = true
 		case "hccs_cross":
 			wantHCCS = true
-		case "h2d", "d2h", "d2d_same":
-			dmiTests = append(dmiTests, id)
 		default:
 			computeTests = append(computeTests, id)
 		}
 	}
 
-	allNodesDMI := len(infos) > 0
-	for _, pi := range infos {
-		if pi.err != nil || !pi.info.Tools["ascend-dmi"] {
-			allNodesDMI = false
-			break
-		}
-	}
-
 	results := make([][]perf.TestResult, len(daemons))
 
-	nodeDMIValid := func(testID string, results []perf.TestResult) bool {
-		seen := false
-		for _, t := range results {
-			if t.ID != testID {
-				continue
-			}
-			if t.Status == "ok" && t.DataSource == "ascend-dmi" &&
-				(testID != "d2d_cross" || t.BidirectionalGBps > 0) {
-				seen = true
-			} else {
-				return false
-			}
-		}
-		return seen
-	}
-
-	runBatch := func(tests []string, d2dMethod string, forceFallback []string, dmiStrict bool, failFast bool) [][]perf.TestResult {
+	runBatch := func(tests []string) [][]perf.TestResult {
 		batch := make([][]perf.TestResult, len(daemons))
-		batchCtx := ctx
-		var batchCancel context.CancelFunc
-		if failFast {
-			batchCtx, batchCancel = context.WithCancel(ctx)
-			defer batchCancel()
-		}
-		var cancelOnce sync.Once
 		var wg sync.WaitGroup
 		for i, d := range daemons {
 			wg.Add(1)
@@ -358,7 +320,6 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 					MatMulSize: req.MatMulSize, MatMulDType: req.MatMulDType,
 					SinElements: req.SinElements, SinDType: req.SinDType,
 					CopySizeMB: req.CopySizeMB, DmiSizeBytes: req.DmiSizeBytes,
-					D2DMethod: d2dMethod, ForceFallback: forceFallback, DmiStrict: dmiStrict,
 					TimeoutSec: perfTimeoutSec(req.TimeoutSec),
 				}
 				if req.Device != nil {
@@ -370,65 +331,15 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 				if req.RoceDev != nil {
 					cfg.RoceDev = *req.RoceDev
 				}
-				nr := c.perfDaemonRun(batchCtx, d, cfg, time.Duration(perfTimeoutSec(req.TimeoutSec)+60)*time.Second)
+				nr := c.perfDaemonRun(ctx, d, cfg, time.Duration(perfTimeoutSec(req.TimeoutSec)+60)*time.Second)
 				batch[i] = nr.Tests
 				if nr.Error != "" {
 					batch[i] = append(batch[i], perf.TestResult{ID: "node", Name: "节点测试", Status: "error", Device: -1, PeerDevice: -1, Error: nr.Error})
-				}
-				if failFast && len(tests) > 0 && (nr.Error != "" || !nodeDMIValid(tests[0], nr.Tests)) {
-					// First node failure aborts ascend-dmi on the other nodes;
-					// the caller then discards this batch and retests ALL nodes
-					// with the operator fallback.
-					cancelOnce.Do(batchCancel)
 				}
 			}(i, d)
 		}
 		wg.Wait()
 		return batch
-	}
-
-	expectedSamples := func(i int, testID string) int {
-		devCount := len(infos[i].info.Devices)
-		if req.Device != nil {
-			devCount = 1
-		}
-		if devCount <= 0 {
-			devCount = 1
-		}
-		if testID == "d2d_cross" {
-			if devCount <= 1 {
-				return 0
-			}
-			return devCount * (devCount - 1)
-		}
-		return devCount
-	}
-
-	validateBatch := func(batch [][]perf.TestResult, testID, method string) bool {
-		for i := range daemons {
-			expected := expectedSamples(i, testID)
-			if expected == 0 {
-				continue
-			}
-			got := 0
-			allOK := true
-			for _, t := range batch[i] {
-				if t.ID != testID {
-					continue
-				}
-				okSource := method == "operator" || t.DataSource == "ascend-dmi"
-				okBidir := testID != "d2d_cross" || t.BidirectionalGBps > 0
-				if t.Status == "ok" && okSource && okBidir {
-					got++
-				} else {
-					allOK = false
-				}
-			}
-			if !allOK || got != expected {
-				return false
-			}
-		}
-		return true
 	}
 
 	appendBatch := func(batch [][]perf.TestResult) {
@@ -437,57 +348,16 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Compute / non-IO tests: run once on all nodes.
+	// All per-node tests run once through the operator/runtime methods.
 	if len(computeTests) > 0 {
-		appendBatch(runBatch(computeTests, "", nil, false, false))
+		appendBatch(runBatch(computeTests))
 	}
 
-	// IO dmi-capable tests: try ascend-dmi on ALL nodes first; if any node
-	// fails, discard all results and retest ALL nodes with operator fallback.
-	for _, tid := range dmiTests {
-		methods := []string{"operator"}
-		if allNodesDMI {
-			methods = []string{"ascend-dmi", "operator"}
-		}
-		for mi, method := range methods {
-			var fb []string
-			if method == "operator" {
-				fb = []string{tid}
-			}
-			batch := runBatch([]string{tid}, "", fb, method == "ascend-dmi", method == "ascend-dmi")
-			validAll := validateBatch(batch, tid, method)
-			if validAll || mi == len(methods)-1 {
-				appendBatch(batch)
-				if validAll {
-					break
-				}
-			}
-		}
-	}
-
-	// D2D cross-device: matrix -> pair -> operator, all-node consistent.
-	if wantD2D {
-		methods := []string{"operator"}
-		if allNodesDMI {
-			methods = []string{"matrix", "pair", "operator"}
-		}
-		for mi, method := range methods {
-			batch := runBatch([]string{"d2d_cross"}, method, nil, false, method != "operator")
-			validAll := validateBatch(batch, "d2d_cross", method)
-			if validAll || mi == len(methods)-1 {
-				appendBatch(batch)
-				if validAll {
-					break
-				}
-			}
-		}
-	}
-
-	// Cross-node HCCS (A3 super pod): mpirun + ascend-dmi --sp 2.
+	// Cross-node HCCS (A3 super pod): runtime IPC pull path.
 	if wantHCCS {
 		launchIdx, peerIdx := -1, -1
 		for i, pi := range infos {
-			if pi.err != nil || !pi.info.Tools["ascend-dmi"] || !pi.info.Tools["mpirun"] || !isA3Node(pi.info) {
+			if pi.err != nil || !isA3Node(pi.info) {
 				continue
 			}
 			if launchIdx < 0 {
@@ -566,7 +436,7 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 			if errMsg != "" {
 				results[launchIdx] = append(results[launchIdx], perf.TestResult{
 					ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类",
-					Component: "HCCS 带宽（跨机）", DataSource: "mpirun+ascend-dmi",
+					Component: "HCCS 带宽（跨机）", DataSource: "rtIpc+aclrtMemcpyAsync",
 					Status: "error", Device: -1, PeerDevice: -1, Error: errMsg,
 				})
 			} else {
@@ -578,9 +448,9 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 			for i := range daemons {
 				results[i] = append(results[i], perf.TestResult{
 					ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类",
-					Component: "HCCS 带宽（跨机）", DataSource: "mpirun+ascend-dmi",
+					Component: "HCCS 带宽（跨机）", DataSource: "rtIpc+aclrtMemcpyAsync",
 					Status: "error", Device: -1, PeerDevice: -1,
-					Error: "需要至少两个可用 A3 + mpirun + ascend-dmi 节点",
+					Error: "需要至少两个可用 A3 节点",
 				})
 			}
 		}

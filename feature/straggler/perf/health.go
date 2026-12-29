@@ -420,11 +420,11 @@ func evaluateNPUSnapshot(info *HealthInfo, path string) {
 			continue
 		}
 		freeMB := u.total - u.used
-		// ascend-dmi --bw -t d2d needs ~20.97GB HBM; leave a margin for
-		// driver/runtime and temporary buffers.
-		if freeMB < 28*1024 {
+		// Low-HBM D2D custom kernel uses ~252MB (A3) / ~230MB (A2)
+		// plus a small helper buffer; leave a 1GB margin.
+		if freeMB < 1024 {
 			addHealthReason(info, false, []string{"d2d_same"},
-				fmt.Sprintf("health: npu dev %s free HBM %.0f MB < 28 GB", k, freeMB))
+				fmt.Sprintf("health: npu dev %s free HBM %.0f MB < 1 GB", k, freeMB))
 		}
 	}
 	if maxChipID >= 0 {

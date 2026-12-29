@@ -134,7 +134,7 @@
         <label>MatMul size <input id="perfMatmulSize" type="number" value="8192"></label>
         <label>Sin elements <input id="perfSinElements" type="number" value="67108864"></label>
         <label>Copy MB <input id="perfCopySizeMB" type="number" value="256"></label>
-        <label>DMI bytes <input id="perfDmiSizeBytes" type="number" value="268435456"></label>
+        <label>IO 测试字节数 <input id="perfDmiSizeBytes" type="number" value="268435456"></label>
       </div>
       <div class="perf-row" style="margin-top:10px">
         <button class="primary" id="btnPerfRun" onclick="runPerfTests()">开始压测</button>
@@ -376,11 +376,11 @@ const PERF_CATALOG = [
   ['matmul','MatMul','计算类','AICore（Cube）算力','profiler','FP16 矩阵相乘 2*M*N*K / kernel Duration'],
   ['sin','Sin','计算类','AIVector 算力','profiler','FP32 向量 sin，aiv_vector_fops / Duration'],
   ['roce','hccn_tool roce_test','网络类','RoCE 带宽','hccn_tool','hccn_tool -roce_test ib_send_bw 跨节点'],
-  ['hccs_cross','HCCS 跨机','网络类','HCCS 带宽（跨机）','mpirun+ascend-dmi','A3 超节点 mpirun+ascend-dmi --bw -t p2p --sp 2'],
-  ['h2d','H2D','IO类','H2D 带宽（PCIe 带宽）','ascend-dmi','Host 内存 → Device HBM'],
-  ['d2h','D2H','IO类','D2H 带宽（PCIe 带宽）','ascend-dmi','Device HBM → Host 内存'],
-  ['d2d_same','D2D 同 Device','IO类','D2D 带宽（HBM 带宽）','profiler','Device HBM → 同 Device HBM（MEMCPY_ASYNC）'],
-  ['d2d_cross','D2D 跨 Device','IO类','HCCS 带宽（机内）/ SIO 带宽（A3）','ascend-dmi','Device HBM → 跨 Device HBM'],
+  ['hccs_cross','HCCS 跨机','网络类','HCCS 带宽（跨机）','rtIpc+aclrtMemcpyAsync','A3 超节点 runtime IPC pull 跨机带宽'],
+  ['h2d','H2D','IO类','H2D 带宽（PCIe 带宽）','aclrtMemcpyAsync','Host 内存 → Device HBM（NUMA affinity + event）'],
+  ['d2h','D2H','IO类','D2H 带宽（PCIe 带宽）','aclrtMemcpyAsync','Device HBM → Host 内存（NUMA affinity + event）'],
+  ['d2d_same','D2D 同 Device','IO类','D2D 带宽（HBM 带宽）','custom kernel','D2dBw AI Core kernel（低 HBM，连续 launch）'],
+  ['d2d_cross','D2D 跨 Device','IO类','HCCS 带宽（机内）/ SIO 带宽（A3）','aclrtMemcpyAsync','Device HBM → 跨 Device HBM（peer access + event）'],
 ];
 function initPerfCatalog() {
   $('perfTests').innerHTML = PERF_CATALOG.map(t =>

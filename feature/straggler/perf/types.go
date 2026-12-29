@@ -21,11 +21,11 @@ var Catalog = []TestDef{
 	{ID: "matmul", Name: "MatMul", Category: "计算类", Component: "AICore（Cube）算力", DataSource: "profiler", Description: "FP16 矩阵相乘 2*M*N*K / kernel Duration"},
 	{ID: "sin", Name: "Sin", Category: "计算类", Component: "AIVector 算力", DataSource: "profiler", Description: "FP32 向量 sin，aiv_vector_fops / Duration"},
 	{ID: "roce", Name: "hccn_tool roce_test", Category: "网络类", Component: "RoCE 带宽", DataSource: "hccn_tool", Description: "hccn_tool -roce_test ib_send_bw 跨节点"},
-	{ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类", Component: "HCCS 带宽（跨机）", DataSource: "mpirun+ascend-dmi", Description: "A3 超节点 mpirun+ascend-dmi --bw -t p2p --sp 2"},
-	{ID: "h2d", Name: "H2D", Category: "IO类", Component: "H2D 带宽（PCIe 带宽）", DataSource: "ascend-dmi", Description: "Host 内存 → Device HBM"},
-	{ID: "d2h", Name: "D2H", Category: "IO类", Component: "D2H 带宽（PCIe 带宽）", DataSource: "ascend-dmi", Description: "Device HBM → Host 内存"},
-	{ID: "d2d_same", Name: "D2D 同 Device", Category: "IO类", Component: "D2D 带宽（HBM 带宽）", DataSource: "profiler", Description: "Device HBM → 同 Device HBM（MEMCPY_ASYNC）"},
-	{ID: "d2d_cross", Name: "D2D 跨 Device", Category: "IO类", Component: "HCCS 带宽（机内）/ SIO 带宽（A3）", DataSource: "ascend-dmi", Description: "Device HBM → 跨 Device HBM"},
+	{ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类", Component: "HCCS 带宽（跨机）", DataSource: "rtIpc+aclrtMemcpyAsync", Description: "A3 超节点 runtime IPC pull 跨机带宽"},
+	{ID: "h2d", Name: "H2D", Category: "IO类", Component: "H2D 带宽（PCIe 带宽）", DataSource: "aclrtMemcpyAsync", Description: "Host 内存 → Device HBM（NUMA affinity + event）"},
+	{ID: "d2h", Name: "D2H", Category: "IO类", Component: "D2H 带宽（PCIe 带宽）", DataSource: "aclrtMemcpyAsync", Description: "Device HBM → Host 内存（NUMA affinity + event）"},
+	{ID: "d2d_same", Name: "D2D 同 Device", Category: "IO类", Component: "D2D 带宽（HBM 带宽）", DataSource: "custom kernel", Description: "D2dBw AI Core kernel（低 HBM，连续 launch）"},
+	{ID: "d2d_cross", Name: "D2D 跨 Device", Category: "IO类", Component: "HCCS 带宽（机内）/ SIO 带宽（A3）", DataSource: "aclrtMemcpyAsync", Description: "Device HBM → 跨 Device HBM（peer access + event）"},
 }
 
 // DefaultTests returns all catalog test IDs.
@@ -59,38 +59,38 @@ type RoceJob struct {
 
 // NodeConfig is the per-node execution request (center → daemon).
 type NodeConfig struct {
-	Tests          []string    `json:"tests,omitempty"`
-	Device         int         `json:"device"`                   // -1 = all available devices
-	PeerDevice     int         `json:"peer_device"`              // -1 = auto per device
-	Devices        []int       `json:"devices,omitempty"`        // explicit device list (auto when empty)
-	PeerMap        map[int]int `json:"peer_map,omitempty"`       // device -> peer device
-	DeviceCount    int         `json:"device_count,omitempty"`   // logical device count
-	ChipCount      int         `json:"chip_count,omitempty"`     // chips per NPU (2 on A3)
-	MatMulSize     int         `json:"matmul_size,omitempty"`    // default 8192
-	MatMulDType    string      `json:"matmul_dtype,omitempty"`   // fp16 (default) / bf16 / fp32
-	SinElements    int         `json:"sin_elements,omitempty"`   // default 64M fp32
-	SinDType       string      `json:"sin_dtype,omitempty"`      // fp32 (default) / fp16 / bf16
-	CopySizeMB     int         `json:"copy_size_mb,omitempty"`   // default 256
-	DmiSizeBytes   int         `json:"dmi_size_bytes,omitempty"` // default 256MiB (H2D/D2H needs >32MiB to saturate)
-	RoceDev        int         `json:"roce_dev"`                 // -1 = same as Device
-	RoceRole       string      `json:"roce_role,omitempty"`      // server / client
-	RocePeerIP     string      `json:"roce_peer_ip,omitempty"`   // server RoCE IP for client
-	RocePort       int         `json:"roce_port,omitempty"`      // default 18515
-	RoceSize       int         `json:"roce_size,omitempty"`      // default 1048576
-	RoceDuration   int         `json:"roce_duration,omitempty"`  // seconds, default 5
-	RoceJobs       []RoceJob   `json:"roce_jobs,omitempty"`      // batch of server/client jobs
-	HCCSLocalIP    string      `json:"hccs_local_ip,omitempty"`
-	HCCSPeerIP     string      `json:"hccs_peer_ip,omitempty"`
-	HCCSSrcDev     int         `json:"hccs_src_dev,omitempty"`
-	HCCSDstDev     int         `json:"hccs_dst_dev,omitempty"`
-	HCCSSize       int         `json:"hccs_size,omitempty"`            // default 128MiB
-	HCCSExecTimes  int         `json:"hccs_exec_times,omitempty"`      // default 5
-	HCCSTimeoutSec int         `json:"hccs_timeout_sec,omitempty"`     // default 180
-	ForceFallback  []string    `json:"force_fallback_tests,omitempty"` // tests forced to operator fallback for all nodes
-	D2DMethod      string      `json:"d2d_method,omitempty"`           // matrix / pair / operator
-	DmiStrict      bool        `json:"_dmi_strict,omitempty"`
-	SnapshotDir    string      `json:"snapshot_dir,omitempty"` // CATMonitor snapshot dir (daemon-local)
-	TimeoutSec     int         `json:"timeout_sec,omitempty"`  // default 1200
+	Tests         []string       `json:"tests,omitempty"`
+	Device        int            `json:"device"`                 // -1 = all available devices
+	PeerDevice    int            `json:"peer_device"`            // -1 = auto per device
+	Devices       []int          `json:"devices,omitempty"`      // explicit device list (auto when empty)
+	PeerMap       map[int]int    `json:"peer_map,omitempty"`     // device -> peer device
+	DeviceCount   int            `json:"device_count,omitempty"` // logical device count
+	ChipCount     int            `json:"chip_count,omitempty"`   // chips per NPU (2 on A3)
+	MatMulSize    int            `json:"matmul_size,omitempty"`   // default 8192
+	MatMulDType   string         `json:"matmul_dtype,omitempty"` // fp16 (default) / bf16 / fp32
+	SinElements   int      `json:"sin_elements,omitempty"`   // default 64M fp32
+	SinDType      string   `json:"sin_dtype,omitempty"`      // fp32 (default) / fp16 / bf16
+	CopySizeMB    int      `json:"copy_size_mb,omitempty"`  // default 256
+	DmiSizeBytes  int      `json:"dmi_size_bytes,omitempty"` // default 256MiB (H2D/D2H needs >32MiB to saturate)
+	RoceDev       int      `json:"roce_dev"`                // -1 = same as Device
+	RoceRole      string   `json:"roce_role,omitempty"`      // server / client
+	RocePeerIP    string   `json:"roce_peer_ip,omitempty"`   // server RoCE IP for client
+	RocePort      int      `json:"roce_port,omitempty"`      // default 18515
+	RoceSize      int      `json:"roce_size,omitempty"`      // default 1048576
+	RoceDuration  int      `json:"roce_duration,omitempty"`  // seconds, default 5
+	RoceJobs      []RoceJob `json:"roce_jobs,omitempty"`   // batch of server/client jobs
+	HCCSLocalIP   string   `json:"hccs_local_ip,omitempty"`
+	HCCSPeerIP    string   `json:"hccs_peer_ip,omitempty"`
+	HCCSSrcDev    int      `json:"hccs_src_dev,omitempty"`
+	HCCSDstDev    int      `json:"hccs_dst_dev,omitempty"`
+	HCCSSize      int      `json:"hccs_size,omitempty"`      // default 128MiB
+	HCCSExecTimes int      `json:"hccs_exec_times,omitempty"` // default 5
+	HCCSTimeoutSec int     `json:"hccs_timeout_sec,omitempty"` // default 180
+	ForceFallback []string `json:"force_fallback_tests,omitempty"` // tests forced to operator fallback for all nodes
+	D2DMethod     string   `json:"d2d_method,omitempty"` // matrix / pair / operator
+	DmiStrict     bool     `json:"_dmi_strict,omitempty"`
+	SnapshotDir   string   `json:"snapshot_dir,omitempty"` // CATMonitor snapshot dir (daemon-local)
+	TimeoutSec    int      `json:"timeout_sec,omitempty"`    // default 1200
 }
 
 // Normalized fills defaults.
@@ -148,44 +148,44 @@ func (c NodeConfig) Normalized() NodeConfig {
 
 // NodeInfo is returned by GET /daemon/perf_info.
 type NodeInfo struct {
-	Hostname     string          `json:"hostname"`
-	Tools        map[string]bool `json:"tools"`
-	FreeDevices  []int           `json:"free_devices,omitempty"`
-	Devices      []int           `json:"devices,omitempty"`
-	Device       int             `json:"device"`
-	PeerDevice   int             `json:"peer_device"`
-	ChipCount    int             `json:"chip_count"`
-	DeviceCount  int             `json:"device_count"`
-	ChipsPerCard int             `json:"chips_per_card,omitempty"`
-	Platform     string          `json:"platform,omitempty"`
-	RoceIPs      map[int]string  `json:"roce_ips,omitempty"`
-	RoceDev      int             `json:"roce_dev"`
-	RoceIP       string          `json:"roce_ip,omitempty"`
-	Health       *HealthInfo     `json:"health,omitempty"`
+	Hostname    string          `json:"hostname"`
+	Tools       map[string]bool `json:"tools"`
+	FreeDevices []int           `json:"free_devices,omitempty"`
+	Devices     []int           `json:"devices,omitempty"`
+	Device      int             `json:"device"`
+	PeerDevice  int             `json:"peer_device"`
+	ChipCount   int             `json:"chip_count"`
+	DeviceCount int             `json:"device_count"`
+	ChipsPerCard int            `json:"chips_per_card,omitempty"`
+	Platform    string          `json:"platform,omitempty"`
+	RoceIPs     map[int]string  `json:"roce_ips,omitempty"`
+	RoceDev     int             `json:"roce_dev"`
+	RoceIP      string          `json:"roce_ip,omitempty"`
+	Health      *HealthInfo     `json:"health,omitempty"`
 }
 
 // TestResult is one test outcome on one node.
 type TestResult struct {
-	ID                string         `json:"id"`
-	Name              string         `json:"name"`
-	Category          string         `json:"category"`
-	Component         string         `json:"component"`
-	DataSource        string         `json:"data_source"`
-	DType             string         `json:"dtype,omitempty"`
-	Device            int            `json:"device"`
-	PeerNode          string         `json:"peer_node,omitempty"`
-	PeerDevice        int            `json:"peer_device,omitempty"`
-	Status            string         `json:"status"` // ok / unsupported / skipped / error
-	Metric            string         `json:"metric,omitempty"`
-	Unit              string         `json:"unit,omitempty"`
-	Value             float64        `json:"value"`
-	BandwidthGBps     float64        `json:"bandwidth_gbps,omitempty"`
-	BidirectionalGBps float64        `json:"bidirectional_gbps,omitempty"`
-	TFLOPS            float64        `json:"tflops,omitempty"`
-	GelemS            float64        `json:"gelem_s,omitempty"`
-	Detail            map[string]any `json:"detail,omitempty"`
-	Error             string         `json:"error,omitempty"`
-	DurationMs        int64          `json:"duration_ms,omitempty"`
+	ID           string         `json:"id"`
+	Name         string         `json:"name"`
+	Category     string         `json:"category"`
+	Component    string         `json:"component"`
+	DataSource   string         `json:"data_source"`
+	DType        string         `json:"dtype,omitempty"`
+	Device       int            `json:"device"`
+	PeerNode     string         `json:"peer_node,omitempty"`
+	PeerDevice   int            `json:"peer_device,omitempty"`
+	Status       string         `json:"status"` // ok / unsupported / skipped / error
+	Metric       string         `json:"metric,omitempty"`
+	Unit         string         `json:"unit,omitempty"`
+	Value        float64        `json:"value"`
+	BandwidthGBps float64       `json:"bandwidth_gbps,omitempty"`
+	BidirectionalGBps float64    `json:"bidirectional_gbps,omitempty"`
+	TFLOPS       float64        `json:"tflops,omitempty"`
+	GelemS       float64        `json:"gelem_s,omitempty"`
+	Detail       map[string]any `json:"detail,omitempty"`
+	Error        string         `json:"error,omitempty"`
+	DurationMs   int64          `json:"duration_ms,omitempty"`
 }
 
 // NodeResult is one node's full test result.
@@ -239,22 +239,22 @@ type Round struct {
 
 // RunRequest is the center's POST /center/business/{name}/perf/run body.
 type RunRequest struct {
-	Tests         []string `json:"tests,omitempty"`
-	Device        *int     `json:"device,omitempty"`      // nil = auto free NPU
-	PeerDevice    *int     `json:"peer_device,omitempty"` // nil = auto
-	MatMulSize    int      `json:"matmul_size,omitempty"`
-	MatMulDType   string   `json:"matmul_dtype,omitempty"`
-	SinElements   int      `json:"sin_elements,omitempty"`
-	SinDType      string   `json:"sin_dtype,omitempty"`
-	CopySizeMB    int      `json:"copy_size_mb,omitempty"`
-	DmiSizeBytes  int      `json:"dmi_size_bytes,omitempty"`
-	RoceDev       *int     `json:"roce_dev,omitempty"`
-	RocePort      int      `json:"roce_port,omitempty"`
-	RoceSize      int      `json:"roce_size,omitempty"`
-	RoceDuration  int      `json:"roce_duration,omitempty"`
-	HCCSSrcDev    *int     `json:"hccs_src_dev,omitempty"`
-	HCCSDstDev    *int     `json:"hccs_dst_dev,omitempty"`
-	HCCSSize      int      `json:"hccs_size,omitempty"`
-	HCCSExecTimes int      `json:"hccs_exec_times,omitempty"`
-	TimeoutSec    int      `json:"timeout_sec,omitempty"`
+	Tests        []string `json:"tests,omitempty"`
+	Device       *int     `json:"device,omitempty"`        // nil = auto free NPU
+	PeerDevice   *int     `json:"peer_device,omitempty"`   // nil = auto
+	MatMulSize   int      `json:"matmul_size,omitempty"`
+	MatMulDType  string   `json:"matmul_dtype,omitempty"`
+	SinElements  int      `json:"sin_elements,omitempty"`
+	SinDType     string   `json:"sin_dtype,omitempty"`
+	CopySizeMB   int      `json:"copy_size_mb,omitempty"`
+	DmiSizeBytes int      `json:"dmi_size_bytes,omitempty"`
+	RoceDev      *int     `json:"roce_dev,omitempty"`
+	RocePort     int      `json:"roce_port,omitempty"`
+	RoceSize     int      `json:"roce_size,omitempty"`
+	RoceDuration int      `json:"roce_duration,omitempty"`
+	HCCSSrcDev   *int     `json:"hccs_src_dev,omitempty"`
+	HCCSDstDev   *int     `json:"hccs_dst_dev,omitempty"`
+	HCCSSize     int      `json:"hccs_size,omitempty"`
+	HCCSExecTimes int     `json:"hccs_exec_times,omitempty"`
+	TimeoutSec   int      `json:"timeout_sec,omitempty"`
 }

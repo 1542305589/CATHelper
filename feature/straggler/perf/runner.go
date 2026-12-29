@@ -18,6 +18,12 @@ import (
 //go:embed perf_node.py
 var perfNodePy []byte
 
+//go:embed d2d_hbm_read_aiv.cpp
+var d2dHbmReadAivCpp []byte
+
+//go:embed d2d_hbm_read_aic.cpp
+var d2dHbmReadAicCpp []byte
+
 // DetectEnv inspects the local node tools, NPU topology, and CATMonitor health.
 func DetectEnv(ctx context.Context, snapshotDir string) NodeInfo {
 	host, _ := os.Hostname()
@@ -29,7 +35,7 @@ func DetectEnv(ctx context.Context, snapshotDir string) NodeInfo {
 		PeerDevice: -1,
 		RoceDev:    -1,
 	}
-	for _, name := range []string{"python3", "ascend-dmi", "hccn_tool", "npu-smi", "mpirun"} {
+	for _, name := range []string{"python3", "hccn_tool", "npu-smi", "mpirun"} {
 		info.Tools[name] = toolAvailable(name)
 	}
 	npuCount := 0
@@ -123,8 +129,7 @@ func toolAvailable(name string) bool {
 		return true
 	}
 	fallbacks := map[string][]string{
-		"ascend-dmi": {"/usr/local/Ascend/toolbox/latest/Ascend-DMI/bin/ascend-dmi"},
-		"mpirun":     {"/usr/local/mpich-4.1.3/bin/mpirun"},
+		"mpirun": {"/usr/local/mpich-4.1.3/bin/mpirun"},
 	}
 	for _, p := range fallbacks[name] {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
@@ -327,6 +332,18 @@ func RunNodeTests(ctx context.Context, cfg NodeConfig) NodeResult {
 		out.DurationMs = time.Since(start).Milliseconds()
 		return out
 	}
+	if err := os.WriteFile(filepath.Join(dir, "d2d_hbm_read_aiv.cpp"), d2dHbmReadAivCpp, 0o644); err != nil {
+		out.Error = err.Error()
+		out.FinishedAt = time.Now()
+		out.DurationMs = time.Since(start).Milliseconds()
+		return out
+	}
+	if err := os.WriteFile(filepath.Join(dir, "d2d_hbm_read_aic.cpp"), d2dHbmReadAicCpp, 0o644); err != nil {
+		out.Error = err.Error()
+		out.FinishedAt = time.Now()
+		out.DurationMs = time.Since(start).Milliseconds()
+		return out
+	}
 	payload := map[string]any{
 		"config":  cfg,
 		"tests":   cfg.Tests,
@@ -350,8 +367,8 @@ func RunNodeTests(ctx context.Context, cfg NodeConfig) NodeResult {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, "python3", scriptPath, "--config", cfgPath, "--out", outPath)
-	// Put python3 and its ascend-dmi children in one process group (Unix) so
-	// cancelling this node's request also terminates an in-flight ascend-dmi run.
+	// Put python3 and its child test processes in one process group (Unix) so
+	// cancelling this node's request also terminates in-flight test commands.
 	setupCommandCancel(cmd)
 	cmd.WaitDelay = 2 * time.Second
 	var stdout, stderr bytes.Buffer
