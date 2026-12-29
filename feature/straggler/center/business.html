@@ -143,7 +143,7 @@
 
 <div class="single-wrap" id="offlineView" style="display:none;">
   <div class="card">
-    <h2>测试项目</h2>
+    <h2>压测用例集</h2>
     <div class="body">
       <div id="perfTests" class="perf-row"></div>
       <div class="perf-row" style="margin-top:10px">
@@ -181,7 +181,7 @@
     </div>
   </div>
   <div class="card">
-    <h2>分析报告</h2>
+    <h2>压测报告</h2>
     <div class="body">
       <iframe id="perfReportFrame" class="perf-report-frame" src="about:blank"></iframe>
     </div>
@@ -496,14 +496,14 @@ async function loadHealth(force) {
 }
 
 const PERF_CATALOG = [
-  ['matmul','MatMul','计算类','AICore（Cube）算力','profiler','FP16 矩阵相乘 2*M*N*K / kernel Duration'],
-  ['sin','Sin','计算类','AIVector 算力','profiler','FP32 向量 sin，aiv_vector_fops / Duration'],
+  ['matmul','MatMul','计算类','AICore','profiler','FP16 矩阵相乘 2*M*N*K / kernel Duration'],
+  ['sin','Sin','计算类','VectorCore','profiler','FP32 向量 sin，aiv_vector_fops / Duration'],
   ['roce','hccn_tool roce_test','网络类','RoCE 带宽','hccn_tool','hccn_tool -roce_test ib_send_bw 跨节点'],
   ['hccs_cross','HCCS 跨机','网络类','HCCS 带宽（跨机）','rtIpc+aclrtMemcpyAsync','A3 超节点 runtime IPC pull 跨机带宽'],
   ['h2d','H2D','IO类','H2D 带宽（PCIe 带宽）','aclrtMemcpyAsync','Host 内存 → Device HBM（NUMA affinity + event）'],
   ['d2h','D2H','IO类','D2H 带宽（PCIe 带宽）','aclrtMemcpyAsync','Device HBM → Host 内存（NUMA affinity + event）'],
   ['d2d_same','D2D 同 Device','IO类','D2D 带宽（HBM 带宽）','custom kernel','D2dBw AI Core kernel（低 HBM，连续 launch）'],
-  ['d2d_cross','D2D 跨 Device','IO类','HCCS 带宽（机内）/ SIO 带宽（A3）','aclrtMemcpyAsync','Device HBM → 跨 Device HBM（peer access + event）'],
+  ['d2d_cross','D2D 跨 Device','IO类','HCCS 带宽（机内）','aclrtMemcpyAsync','Device HBM → 跨 Device HBM（peer access + event）'],
 ];
 function initPerfCatalog() {
   $('perfTests').innerHTML = PERF_CATALOG.map(t =>
@@ -614,7 +614,7 @@ async function stopPerfTests() {
 }
 async function runPerfTests() {
   const tests = selectedPerfTests();
-  if (!tests.length) { toast('请至少选择一个测试项目', false); return; }
+  if (!tests.length) { toast('请至少选择一个压测用例', false); return; }
   perfStopping = false;
   perfRunRequestActive = true;
   setPerfButton(true);

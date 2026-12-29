@@ -1,0 +1,94 @@
+package perf
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func samplePerfRound() *Round {
+	start := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	round := &Round{
+		ID:         "r1",
+		Business:   "biz",
+		StartedAt:  start,
+		FinishedAt: start.Add(12300 * time.Millisecond),
+		DurationMs: 12300,
+		Nodes: []NodeResult{
+			{
+				Node: "10.0.0.1:15424", Devices: []int{0, 1},
+				Tests: []TestResult{
+					{ID: "matmul", Name: "MatMul", Category: "计算类", Component: "AICore", Status: "ok", Device: 0, Value: 100, Unit: "TFLOPS"},
+					{ID: "matmul", Name: "MatMul", Category: "计算类", Component: "AICore", Status: "ok", Device: 1, Value: 80, Unit: "TFLOPS"},
+					{ID: "sin", Name: "Sin", Category: "计算类", Component: "VectorCore", Status: "ok", Device: 0, Value: 10, Unit: "Gelem/s"},
+					{ID: "sin", Name: "Sin", Category: "计算类", Component: "VectorCore", Status: "ok", Device: 1, Value: 10, Unit: "Gelem/s"},
+					{ID: "h2d", Name: "H2D", Category: "IO类", Component: "H2D 带宽（PCIe 带宽）", Status: "ok", Device: 0, Value: 50, Unit: "GB/s"},
+					{ID: "h2d", Name: "H2D", Category: "IO类", Component: "H2D 带宽（PCIe 带宽）", Status: "ok", Device: 1, Value: 50, Unit: "GB/s"},
+					{ID: "d2h", Name: "D2H", Category: "IO类", Component: "D2H 带宽（PCIe 带宽）", Status: "ok", Device: 0, Value: 50, Unit: "GB/s"},
+					{ID: "d2h", Name: "D2H", Category: "IO类", Component: "D2H 带宽（PCIe 带宽）", Status: "ok", Device: 1, Value: 50, Unit: "GB/s"},
+					{ID: "d2d_same", Name: "D2D 同 Device", Category: "IO类", Component: "D2D 带宽（HBM 带宽）", Status: "ok", Device: 0, Value: 300, Unit: "GB/s"},
+					{ID: "d2d_same", Name: "D2D 同 Device", Category: "IO类", Component: "D2D 带宽（HBM 带宽）", Status: "ok", Device: 1, Value: 300, Unit: "GB/s"},
+					{ID: "d2d_cross", Name: "D2D 跨 Device", Category: "IO类", Component: "HCCS 带宽（机内）", Status: "ok", Device: 0, PeerDevice: 1, Value: 20, BidirectionalGBps: 40, Unit: "GB/s"},
+					{ID: "d2d_cross", Name: "D2D 跨 Device", Category: "IO类", Component: "HCCS 带宽（机内）", Status: "ok", Device: 1, PeerDevice: 0, Value: 20, BidirectionalGBps: 40, Unit: "GB/s"},
+					{ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类", Component: "HCCS 带宽（跨机）", Status: "ok", Device: 0, PeerNode: "10.0.0.2:15424", PeerDevice: 0, Value: 30, BidirectionalGBps: 60, Unit: "GB/s"},
+				},
+			},
+			{
+				Node: "10.0.0.2:15424", Devices: []int{0, 1},
+				Tests: []TestResult{
+					{ID: "matmul", Name: "MatMul", Category: "计算类", Component: "AICore", Status: "ok", Device: 0, Value: 100, Unit: "TFLOPS"},
+					{ID: "matmul", Name: "MatMul", Category: "计算类", Component: "AICore", Status: "ok", Device: 1, Value: 120, Unit: "TFLOPS"},
+					{ID: "sin", Name: "Sin", Category: "计算类", Component: "VectorCore", Status: "ok", Device: 0, Value: 10, Unit: "Gelem/s"},
+					{ID: "sin", Name: "Sin", Category: "计算类", Component: "VectorCore", Status: "ok", Device: 1, Value: 10, Unit: "Gelem/s"},
+					{ID: "h2d", Name: "H2D", Category: "IO类", Component: "H2D 带宽（PCIe 带宽）", Status: "ok", Device: 0, Value: 50, Unit: "GB/s"},
+					{ID: "h2d", Name: "H2D", Category: "IO类", Component: "H2D 带宽（PCIe 带宽）", Status: "ok", Device: 1, Value: 50, Unit: "GB/s"},
+					{ID: "d2h", Name: "D2H", Category: "IO类", Component: "D2H 带宽（PCIe 带宽）", Status: "ok", Device: 0, Value: 50, Unit: "GB/s"},
+					{ID: "d2h", Name: "D2H", Category: "IO类", Component: "D2H 带宽（PCIe 带宽）", Status: "ok", Device: 1, Value: 50, Unit: "GB/s"},
+					{ID: "d2d_same", Name: "D2D 同 Device", Category: "IO类", Component: "D2D 带宽（HBM 带宽）", Status: "ok", Device: 0, Value: 300, Unit: "GB/s"},
+					{ID: "d2d_same", Name: "D2D 同 Device", Category: "IO类", Component: "D2D 带宽（HBM 带宽）", Status: "ok", Device: 1, Value: 300, Unit: "GB/s"},
+					{ID: "d2d_cross", Name: "D2D 跨 Device", Category: "IO类", Component: "HCCS 带宽（机内）", Status: "ok", Device: 0, PeerDevice: 1, Value: 20, BidirectionalGBps: 40, Unit: "GB/s"},
+					{ID: "d2d_cross", Name: "D2D 跨 Device", Category: "IO类", Component: "HCCS 带宽（机内）", Status: "ok", Device: 1, PeerDevice: 0, Value: 20, BidirectionalGBps: 40, Unit: "GB/s"},
+					{ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类", Component: "HCCS 带宽（跨机）", Status: "ok", Device: 0, PeerNode: "10.0.0.1:15424", PeerDevice: 0, Value: 30, BidirectionalGBps: 60, Unit: "GB/s"},
+				},
+			},
+		},
+	}
+	round.Summary = Summarize(round)
+	return round
+}
+
+func TestGenerateHTMLNewReportLayout(t *testing.T) {
+	round := samplePerfRound()
+	html := GenerateHTML(round)
+
+	for _, want := range []string{
+		"<h2>基础信息</h2>",
+		"<dt>开始时间</dt>", "<dt>结束时间</dt>", "<dt>耗时</dt>", "<dt>节点</dt>",
+		"12.3 秒",
+		"10.0.0.1, 10.0.0.2",
+		"<h2>跨节点汇总</h2>",
+		"<th>类别</th><th>算子名称</th><th>压测部件</th>",
+		"<th>说明</th>",
+		"<h2>指标热力图</h2>",
+		"aclnnMatmul", "aclnnSin", "aclrtMemcpyAsync", "rtIpc+aclrtMemcpyAsync",
+		"d2d_hbm_read_bw", "HCCS 带宽（机内）·单向", "HCCS 带宽（机内）·双向",
+		"AICore", "VectorCore",
+		"data-tip=", "源 device 0 → 对端 device 1", "值：100.000 TFLOPS",
+		"hsl(28", "hsl(210",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("report HTML missing %q", want)
+		}
+	}
+	for _, gone := range []string{
+		"节点/Device 明细", "测试方法说明", "轮次信息", "数据来源</th>", "慢节点</th>",
+		"<th>测试</th>", "<th>部件</th>", "AIVector", "AICore（Cube）", "SIO 带宽",
+	} {
+		if strings.Contains(html, gone) {
+			t.Errorf("report HTML still contains old content %q", gone)
+		}
+	}
+	if strings.Contains(html, "10.0.0.1:15424") {
+		t.Errorf("basic info/heatmap labels should not expose :port")
+	}
+}

@@ -804,12 +804,11 @@ func (c *Center) loadPerfRound(business, id string) (*perf.Round, error) {
 	if err := json.Unmarshal(raw, &round); err != nil {
 		return nil, err
 	}
-	if html, err := os.ReadFile(filepath.Join(root, id, "report.html")); err == nil {
-		round.ReportHTML = string(html)
-	}
-	if txt, err := os.ReadFile(filepath.Join(root, id, "report.txt")); err == nil {
-		round.ReportText = string(txt)
-	}
+	// Rebuild derived fields so historical rounds also pick up the current
+	// report layout, operator names, and heatmap rendering.
+	round.Summary = perf.Summarize(&round)
+	round.ReportText = perf.GenerateText(&round)
+	round.ReportHTML = perf.GenerateHTML(&round)
 	return &round, nil
 }
 

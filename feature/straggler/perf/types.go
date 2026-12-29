@@ -18,14 +18,14 @@ type TestDef struct {
 
 // Catalog is the canonical list of tests.
 var Catalog = []TestDef{
-	{ID: "matmul", Name: "MatMul", Category: "计算类", Component: "AICore（Cube）算力", DataSource: "profiler", Description: "FP16 矩阵相乘 2*M*N*K / kernel Duration"},
-	{ID: "sin", Name: "Sin", Category: "计算类", Component: "AIVector 算力", DataSource: "profiler", Description: "FP32 向量 sin，aiv_vector_fops / Duration"},
+	{ID: "matmul", Name: "MatMul", Category: "计算类", Component: "AICore", DataSource: "profiler", Description: "FP16 矩阵相乘 2*M*N*K / kernel Duration"},
+	{ID: "sin", Name: "Sin", Category: "计算类", Component: "VectorCore", DataSource: "profiler", Description: "FP32 向量 sin，aiv_vector_fops / Duration"},
 	{ID: "roce", Name: "hccn_tool roce_test", Category: "网络类", Component: "RoCE 带宽", DataSource: "hccn_tool", Description: "hccn_tool -roce_test ib_send_bw 跨节点"},
 	{ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类", Component: "HCCS 带宽（跨机）", DataSource: "rtIpc+aclrtMemcpyAsync", Description: "A3 超节点 runtime IPC pull 跨机带宽"},
 	{ID: "h2d", Name: "H2D", Category: "IO类", Component: "H2D 带宽（PCIe 带宽）", DataSource: "aclrtMemcpyAsync", Description: "Host 内存 → Device HBM（NUMA affinity + event）"},
 	{ID: "d2h", Name: "D2H", Category: "IO类", Component: "D2H 带宽（PCIe 带宽）", DataSource: "aclrtMemcpyAsync", Description: "Device HBM → Host 内存（NUMA affinity + event）"},
 	{ID: "d2d_same", Name: "D2D 同 Device", Category: "IO类", Component: "D2D 带宽（HBM 带宽）", DataSource: "custom kernel", Description: "D2dBw AI Core kernel（低 HBM，连续 launch）"},
-	{ID: "d2d_cross", Name: "D2D 跨 Device", Category: "IO类", Component: "HCCS 带宽（机内）/ SIO 带宽（A3）", DataSource: "aclrtMemcpyAsync", Description: "Device HBM → 跨 Device HBM（peer access + event）"},
+	{ID: "d2d_cross", Name: "D2D 跨 Device", Category: "IO类", Component: "HCCS 带宽（机内）", DataSource: "aclrtMemcpyAsync", Description: "Device HBM → 跨 Device HBM（peer access + event）"},
 }
 
 // DefaultTests returns all catalog test IDs.

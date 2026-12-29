@@ -6,7 +6,6 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"time"
 )
 
 const slowNodeRatio = 0.90
@@ -85,30 +84,30 @@ func Summarize(round *Round) []Summary {
 			vals = append(vals, it.val)
 		}
 		sort.Float64s(vals)
+		baseID := strings.TrimSuffix(id, "_bidir")
 		def, _ := TestByID(id)
-		name := def.Name
+		if def.ID == "" {
+			if baseDef, ok := TestByID(baseID); ok {
+				def = baseDef
+			}
+		}
+		name := operatorName(baseID, def.Name)
 		category := def.Category
 		component := def.Component
-		if id == "d2d_cross" {
-			name = "D2D 跨 Device（单向）"
-			component = "HCCS 带宽（机内）/ SIO 带宽（A3）· 单向"
-		} else if id == "d2d_cross_bidir" {
-			if d2, ok := TestByID("d2d_cross"); ok {
-				def = d2
-			}
-			name = "D2D 跨 Device（双向）"
+		description := def.Description
+		switch id {
+		case "d2d_cross":
+			component = "HCCS 带宽（机内）·单向"
+		case "d2d_cross_bidir":
 			category = "IO类"
-			component = "HCCS 带宽（机内）/ SIO 带宽（A3）· 双向"
-		} else if id == "hccs_cross" {
-			name = "HCCS 跨机（单向）"
+			component = "HCCS 带宽（机内）·双向"
+			description = def.Description + "（双向）"
+		case "hccs_cross":
 			component = "HCCS 带宽（跨机）· 单向"
-		} else if id == "hccs_cross_bidir" {
-			if d2, ok := TestByID("hccs_cross"); ok {
-				def = d2
-			}
-			name = "HCCS 跨机（双向）"
+		case "hccs_cross_bidir":
 			category = "网络类"
 			component = "HCCS 带宽（跨机）· 双向"
+			description = def.Description + "（双向）"
 		}
 		unit := items[0].unit
 		if unit == "" {
@@ -153,6 +152,7 @@ func Summarize(round *Round) []Summary {
 			Mean: round3(mean), Median: round3(med),
 			Min: round3(vals[0]), Max: round3(vals[len(vals)-1]),
 			StdDev: round3(math.Sqrt(math.Max(variance, 0))),
+			Note:   description,
 		}
 		if med > 0 && len(vals) > 1 {
 			for _, it := range items {
@@ -169,6 +169,27 @@ func Summarize(round *Round) []Summary {
 		out = append(out, s)
 	}
 	return out
+}
+
+func operatorName(id, fallback string) string {
+	switch id {
+	case "matmul":
+		return "aclnnMatmul"
+	case "sin":
+		return "aclnnSin"
+	case "roce":
+		return "hccn_tool roce_test"
+	case "hccs_cross":
+		return "rtIpc+aclrtMemcpyAsync"
+	case "h2d", "d2h", "d2d_cross":
+		return "aclrtMemcpyAsync"
+	case "d2d_same":
+		return "d2d_hbm_read_bw"
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return id
 }
 
 func medianSorted(vals []float64) float64 {
@@ -317,219 +338,5 @@ func GenerateText(round *Round) string {
 		}
 	}
 	sb.WriteString("\n" + strings.Repeat("=", 80) + "\n")
-	return sb.String()
-}
-
-// GenerateHTML builds the self-contained HTML analysis report.
-func GenerateHTML(round *Round) string {
-	var sb strings.Builder
-	sb.WriteString(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>性能测试报告</title>
-<style>
-:root{--bg:#f4f5f7;--card:#fff;--border:#e2e4e8;--text:#1f2328;--muted:#6b7280;--primary:#2563eb;--green:#16a34a;--amber:#d97706;--red:#dc2626}
-*{box-sizing:border-box}body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--text)}
-header{background:var(--card);border-bottom:1px solid var(--border);padding:12px 20px;display:flex;align-items:center;gap:12px}
-header h1{font-size:16px;margin:0}.wrap{max-width:1280px;margin:0 auto;padding:16px 20px;display:flex;flex-direction:column;gap:16px}
-.card{background:var(--card);border:1px solid var(--border);border-radius:10px}.card>h2{font-size:13px;margin:0;padding:10px 14px;border-bottom:1px solid var(--border);font-weight:600}
-.body{padding:12px 14px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border);white-space:nowrap}th{color:var(--muted);font-weight:600}
-.muted{color:var(--muted);font-size:12px}.ok{color:var(--green);font-weight:600}.slow{color:var(--red);font-weight:600}
-.badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;color:#fff}
-.badge.compute{background:#2563eb}.badge.network{background:#d97706}.badge.io{background:#7c3aed}
-.kv{display:grid;grid-template-columns:140px 1fr;gap:6px 12px;margin:0;font-size:13px}.kv dt{color:var(--muted)}
-</style></head><body><header><h1>性能测试报告</h1><span class="muted">`)
-	sb.WriteString(esc(round.Business))
-	sb.WriteString(`</span></header><div class="wrap">`)
-	sb.WriteString(`<div class="card"><h2>轮次信息</h2><div class="body"><dl class="kv">`)
-	sb.WriteString(fmt.Sprintf(`<dt>业务</dt><dd>%s</dd><dt>轮次</dt><dd>%s</dd><dt>开始时间</dt><dd>%s</dd><dt>结束时间</dt><dd>%s</dd><dt>耗时</dt><dd>%dms</dd><dt>节点数</dt><dd>%d</dd>`,
-		esc(round.Business), esc(round.ID), esc(round.StartedAt.Format("2006-01-02 15:04:05")),
-		esc(round.FinishedAt.Format("2006-01-02 15:04:05")), round.DurationMs, len(round.Nodes)))
-	sb.WriteString(`</dl></div></div>`)
-	healthSkips := collectHealthSkips(round)
-	if len(healthSkips) > 0 {
-		sb.WriteString(`<div class="card"><h2>健康检查跳过</h2><div class="body"><table><thead><tr><th>节点</th><th>跳过测试</th><th>原因</th></tr></thead><tbody>`)
-		for _, s := range healthSkips {
-			sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td class="muted">%s</td></tr>`,
-				esc(s.node), esc(strings.Join(s.tests, ", ")), esc(strings.Join(s.reasons, "；"))))
-		}
-		sb.WriteString(`</tbody></table></div></div>`)
-	}
-	sb.WriteString(`<div class="card"><h2>跨节点汇总</h2><div class="body"><table><thead><tr>
-<th>类别</th><th>测试</th><th>部件</th><th>数据来源</th><th>节点数</th><th>有效样本数</th><th>均值</th><th>中位数</th><th>最小</th><th>最大</th><th>标准差</th><th>慢节点</th>
-</tr></thead><tbody>`)
-	for _, s := range round.Summary {
-		slow := "无"
-		if len(s.SlowNodes) > 0 {
-			slow = `<span class="slow">` + esc(strings.Join(s.SlowNodes, "；")) + `</span>`
-		}
-		sb.WriteString(fmt.Sprintf(`<tr><td>%s</td><td><b>%s</b></td><td>%s</td><td>%s</td><td>%d</td><td>%d</td><td>%.3f</td><td>%.3f</td><td>%.3f</td><td>%.3f</td><td>%.3f</td><td>%s</td></tr>`,
-			esc(s.Category), esc(s.Name), esc(s.Component), esc(s.DataSource), s.Nodes, s.OK,
-			s.Mean, s.Median, s.Min, s.Max, s.StdDev, slow))
-	}
-	sb.WriteString(`</tbody></table></div></div>`)
-
-	// Per-test detail sections (columns tailored per test; RoCE has Node A/B).
-	type detailRow struct {
-		node string
-		t    TestResult
-	}
-	byID := map[string][]detailRow{}
-	order := []string{}
-	for _, n := range round.Nodes {
-		for _, t := range n.Tests {
-			if _, ok := byID[t.ID]; !ok {
-				order = append(order, t.ID)
-			}
-			byID[t.ID] = append(byID[t.ID], detailRow{n.Node, t})
-		}
-	}
-	ordered := []string{}
-	seen := map[string]bool{}
-	for _, def := range Catalog {
-		if _, ok := byID[def.ID]; ok {
-			ordered = append(ordered, def.ID)
-			seen[def.ID] = true
-		}
-	}
-	for _, id := range order {
-		if !seen[id] {
-			ordered = append(ordered, id)
-		}
-	}
-	statusCell := func(t TestResult) string {
-		if t.Status == "ok" {
-			return `<span class="ok">ok</span>`
-		}
-		msg := t.Error
-		if msg == "" {
-			msg = t.Status
-		}
-		return fmt.Sprintf(`<span class="muted">%s: %s</span>`, esc(t.Status), esc(msg))
-	}
-	devCell := func(dev int) string {
-		if dev < 0 {
-			return "—"
-		}
-		return fmt.Sprintf("%d", dev)
-	}
-	nodeCell := func(node string) string {
-		if node == "" {
-			return "—"
-		}
-		return esc(node)
-	}
-	valCell := func(t TestResult) string {
-		if t.Status != "ok" {
-			return "—"
-		}
-		return fmt.Sprintf(`<b>%.3f</b> %s`, t.Value, esc(t.Unit))
-	}
-	bidirCell := func(t TestResult) string {
-		if t.Status != "ok" || t.BidirectionalGBps <= 0 {
-			return "—"
-		}
-		return fmt.Sprintf(`<b>%.3f</b> GB/s`, t.BidirectionalGBps)
-	}
-	dtypeCell := func(t TestResult) string {
-		if t.DType == "" {
-			return "—"
-		}
-		return esc(t.DType)
-	}
-	sb.WriteString(`<div class="card"><h2>节点/Device 明细</h2><div class="body">`)
-	if len(ordered) == 0 {
-		sb.WriteString(`<div class="muted">暂无明细</div>`)
-	}
-	for _, id := range ordered {
-		rows := byID[id]
-		def, _ := TestByID(id)
-		title := def.Name
-		if title == "" {
-			title = id
-		}
-		if def.Component != "" {
-			title += " · " + def.Component
-		}
-		sb.WriteString(fmt.Sprintf(`<h3 style="margin:14px 0 6px;font-size:13px">%s</h3><table><thead><tr>`, esc(title)))
-		switch id {
-		case "matmul":
-			sb.WriteString(`<th>节点</th><th>device</th><th>dtype</th><th>算力（TFLOPS）</th><th>数据来源</th><th>状态</th></tr></thead><tbody>`)
-			for _, r := range rows {
-				t := r.t
-				sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
-					esc(r.node), devCell(t.Device), dtypeCell(t), valCell(t), esc(t.DataSource), statusCell(t)))
-			}
-		case "sin":
-			sb.WriteString(`<th>节点</th><th>device</th><th>dtype</th><th>吞吐（Gelem/s）</th><th>数据来源</th><th>状态</th></tr></thead><tbody>`)
-			for _, r := range rows {
-				t := r.t
-				sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
-					esc(r.node), devCell(t.Device), dtypeCell(t), valCell(t), esc(t.DataSource), statusCell(t)))
-			}
-		case "roce":
-			sb.WriteString(`<th>源节点</th><th>源device</th><th>目的节点</th><th>目的device</th><th>带宽（GB/s）</th><th>数据来源</th><th>状态</th></tr></thead><tbody>`)
-			for _, r := range rows {
-				t := r.t
-				sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
-					esc(r.node), devCell(t.Device), nodeCell(t.PeerNode), devCell(t.PeerDevice),
-					valCell(t), esc(t.DataSource), statusCell(t)))
-			}
-		case "d2d_cross":
-			sb.WriteString(`<h4 style="margin:10px 0 4px;font-size:12px;color:#6b7280">单向带宽</h4><table><thead><tr><th>节点</th><th>源device</th><th>目的device</th><th>单向带宽（GB/s）</th><th>数据来源</th><th>状态</th></tr></thead><tbody>`)
-			for _, r := range rows {
-				t := r.t
-				sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
-					esc(r.node), devCell(t.Device), devCell(t.PeerDevice), valCell(t), esc(t.DataSource), statusCell(t)))
-			}
-			sb.WriteString(`</tbody></table><h4 style="margin:12px 0 4px;font-size:12px;color:#6b7280">双向带宽</h4><table><thead><tr><th>节点</th><th>源device</th><th>目的device</th><th>双向带宽（GB/s）</th><th>数据来源</th><th>状态</th></tr></thead><tbody>`)
-			for _, r := range rows {
-				t := r.t
-				sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
-					esc(r.node), devCell(t.Device), devCell(t.PeerDevice), bidirCell(t), esc(t.DataSource), statusCell(t)))
-			}
-		case "hccs_cross":
-			sb.WriteString(`<h4 style="margin:10px 0 4px;font-size:12px;color:#6b7280">单向带宽</h4><table><thead><tr><th>源节点</th><th>源device</th><th>目的节点</th><th>目的device</th><th>单向带宽（GB/s）</th><th>数据来源</th><th>状态</th></tr></thead><tbody>`)
-			for _, r := range rows {
-				t := r.t
-				sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
-					esc(r.node), devCell(t.Device), nodeCell(t.PeerNode), devCell(t.PeerDevice), valCell(t), esc(t.DataSource), statusCell(t)))
-			}
-			sb.WriteString(`</tbody></table><h4 style="margin:12px 0 4px;font-size:12px;color:#6b7280">双向带宽</h4><table><thead><tr><th>源节点</th><th>源device</th><th>目的节点</th><th>目的device</th><th>双向带宽（GB/s）</th><th>数据来源</th><th>状态</th></tr></thead><tbody>`)
-			for _, r := range rows {
-				t := r.t
-				sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
-					esc(r.node), devCell(t.Device), nodeCell(t.PeerNode), devCell(t.PeerDevice), bidirCell(t), esc(t.DataSource), statusCell(t)))
-			}
-		case "h2d", "d2h", "d2d_same":
-			sb.WriteString(`<th>节点</th><th>device</th><th>带宽（GB/s）</th><th>数据来源</th><th>状态</th></tr></thead><tbody>`)
-			for _, r := range rows {
-				t := r.t
-				sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
-					esc(r.node), devCell(t.Device), valCell(t), esc(t.DataSource), statusCell(t)))
-			}
-		default:
-			sb.WriteString(`<th>节点</th><th>device</th><th>peer</th><th>测试</th><th>dtype</th><th>部件</th><th>数值</th><th>数据来源</th><th>状态</th></tr></thead><tbody>`)
-			for _, r := range rows {
-				t := r.t
-				sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>`,
-					esc(r.node), devCell(t.Device), devCell(t.PeerDevice), esc(t.Name), dtypeCell(t),
-					esc(t.Component), valCell(t), esc(t.DataSource), statusCell(t)))
-			}
-		}
-		sb.WriteString(`</tbody></table>`)
-	}
-	sb.WriteString(`</div></div>`)
-
-	// Catalog reference.
-	sb.WriteString(`<div class="card"><h2>测试方法说明</h2><div class="body"><table><thead><tr><th>类别</th><th>压测算子/方法</th><th>要压测的部件</th><th>数据来源</th><th>说明</th></tr></thead><tbody>`)
-	for _, def := range Catalog {
-		sb.WriteString(fmt.Sprintf(`<tr><td>%s</td><td><b>%s</b></td><td>%s</td><td>%s</td><td class="muted">%s</td></tr>`,
-			esc(def.Category), esc(def.Name), esc(def.Component), esc(def.DataSource), esc(def.Description)))
-	}
-	sb.WriteString(`</tbody></table></div></div>`)
-	sb.WriteString(fmt.Sprintf(`<div class="muted" style="padding:0 4px 20px">生成时间: %s</div>`,
-		time.Now().Format("2006-01-02 15:04:05")))
-	sb.WriteString(`</div></body></html>`)
 	return sb.String()
 }
