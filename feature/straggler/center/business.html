@@ -58,6 +58,14 @@
   .tabs { display:flex; gap:2px; padding:0 14px; border-bottom:1px solid var(--border); }
   .tabs button { border:none; border-radius:0; background:none; padding:9px 14px; border-bottom:2px solid transparent; font-size:13px; color:var(--muted); }
   .tabs button.active { color:var(--primary); border-bottom-color:var(--primary); font-weight:600; }
+  .top-tabs { display:flex; gap:4px; padding:0 20px; background:var(--card); border-bottom:1px solid var(--border); }
+  .top-tabs button { border:none; border-radius:0; background:none; padding:12px 20px; font-size:15px; font-weight:600; color:var(--muted); border-bottom:3px solid transparent; }
+  .top-tabs button.active { color:var(--primary); border-bottom-color:var(--primary); }
+  .single-wrap { max-width:1500px; margin:0 auto; padding:16px 20px; display:flex; flex-direction:column; gap:16px; }
+  .perf-row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .perf-row label { font-size:13px; display:inline-flex; align-items:center; gap:4px; margin-right:12px; }
+  .perf-row input[type=number] { width:96px; }
+  .perf-report-frame { width:100%; height:70vh; border:1px solid var(--border); border-radius:8px; background:#fff; }
   #kpiMetricTabs { flex-wrap:wrap; row-gap:4px; }
   #kpiMetricTabs button { white-space:nowrap; padding:7px 10px; }
   .tab-body { padding:14px; }
@@ -87,28 +95,68 @@
 <header>
   <a class="back" href="/">← 返回业务列表</a>
   <h1 id="title">业务控制台</h1>
-  <a class="back" id="perfLink" href="#">性能测试</a>
   <span class="refresh">每 5s 自动刷新</span>
 </header>
 
-<div class="wrap">
-  <div class="card" style="grid-column:1/-1">
-    <h2>延迟指标 <span id="metricsInfo" class="muted"></span></h2>
+<div class="top-tabs" id="topTabs">
+  <button id="topHealth" onclick="setTopMode('health')">健康检查</button>
+  <button id="topOffline" onclick="setTopMode('offline')">离线检测</button>
+  <button id="topOnline" class="active" onclick="setTopMode('online')">在线检测</button>
+</div>
+
+<div class="single-wrap" id="healthView" style="display:none;">
+  <div class="card">
+    <h2>健康检查</h2>
+    <div class="body"><div class="empty">健康检查功能暂未开放</div></div>
+  </div>
+</div>
+
+<div class="single-wrap" id="offlineView" style="display:none;">
+  <div class="card">
+    <h2>测试项目</h2>
     <div class="body">
-      <div class="charts">
-        <div>
-          <div class="chart-title">TPOT（每输出 token 平均延迟）</div>
-          <div class="chart-box"><canvas id="tpotChart"></canvas></div>
-        </div>
-        <div>
-          <div class="chart-title">TTFT（首 token 平均延迟）</div>
-          <div class="chart-box"><canvas id="ttftChart"></canvas></div>
-        </div>
+      <div id="perfTests" class="perf-row"></div>
+      <div class="perf-row" style="margin-top:10px">
+        <label>MatMul dtype
+          <select id="perfMatmulDtype">
+            <option value="fp16" selected>FP16</option>
+            <option value="bf16">BF16</option>
+            <option value="fp32">FP32</option>
+          </select>
+        </label>
+        <label>Sin dtype
+          <select id="perfSinDtype">
+            <option value="fp32" selected>FP32</option>
+            <option value="bf16">BF16</option>
+            <option value="fp16">FP16</option>
+          </select>
+        </label>
+        <label>MatMul size <input id="perfMatmulSize" type="number" value="8192"></label>
+        <label>Sin elements <input id="perfSinElements" type="number" value="67108864"></label>
+        <label>Copy MB <input id="perfCopySizeMB" type="number" value="256"></label>
+        <label>DMI bytes <input id="perfDmiSizeBytes" type="number" value="268435456"></label>
       </div>
-      <div id="metricsLegend" class="legend"></div>
+      <div class="perf-row" style="margin-top:10px">
+        <button class="primary" id="btnPerfRun" onclick="runPerfTests()">开始压测</button>
+        <button onclick="loadPerfLatest()">加载最近结果</button>
+        <button onclick="loadPerfReport()">刷新报告</button>
+        <span class="muted" id="perfStatus"></span>
+      </div>
     </div>
   </div>
+  <div class="card">
+    <h2>跨节点汇总</h2>
+    <div class="body" id="perfSummaryBody"><div class="muted">暂无数据</div></div>
+  </div>
+  <div class="card">
+    <h2>分析报告</h2>
+    <div class="body">
+      <iframe id="perfReportFrame" class="perf-report-frame" src="about:blank"></iframe>
+    </div>
+  </div>
+</div>
 
+<div class="wrap" id="onlineView">
   <div class="col">
     <div class="card">
       <h2>运行状态</h2>
@@ -127,17 +175,6 @@
           <dt>最小业务周期</dt><dd id="vMinInterval">—</dd>
           <dt>周期校验</dt><dd id="vIntervalWarning">—</dd>
         </dl>
-      </div>
-    </div>
-
-    <div class="card">
-      <h2>性能测试</h2>
-      <div class="body">
-        <div class="controls">
-          <button class="primary" id="btnPerfRun" onclick="runPerfFromBiz()">开始压测</button>
-          <button onclick="location.href='/center/business/'+encodeURIComponent(BIZ)+'/perf'">打开性能测试页面</button>
-        </div>
-        <div class="muted" id="perfRunStatus" style="margin-top:6px;font-size:11px;">多节点 MatMul / Sin / H2D / D2H / D2D / RoCE 压测，完成后自动打开分析报告。</div>
       </div>
     </div>
 
@@ -310,7 +347,6 @@
 const $ = id => document.getElementById(id);
 const parts = location.pathname.split('/');
 const BIZ = decodeURIComponent(parts[3] || '');
-if ($('perfLink')) $('perfLink').href = '/center/business/' + encodeURIComponent(BIZ) + '/perf';
 let selectedTs = null;
 let selectedRunning = false;
 let latestThresholds = {};
@@ -321,23 +357,139 @@ let latestKPIIntervalSec = 60;
 let latestMinIntervalSec = 300;
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-async function runPerfFromBiz() {
-  const st = $('perfRunStatus');
-  if (!confirm('将对业务内所有已匹配节点执行性能测试，是否继续？')) return;
-  st.textContent = '压测中（采集/计算可能需要几十秒）…';
-  $('btnPerfRun').disabled = true;
-  try {
-    const resp = await fetch('/center/business/' + encodeURIComponent(BIZ) + '/perf/run', {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
-    });
-    if (!resp.ok) { st.textContent = '压测失败: ' + await resp.text(); return; }
-    const r = await resp.json();
-    location.href = '/center/business/' + encodeURIComponent(BIZ) + '/perf?id=' + encodeURIComponent(r.id);
-  } catch (e) {
-    st.textContent = '压测失败: ' + e;
-  } finally {
-    $('btnPerfRun').disabled = false;
+let topMode = 'online';
+function setTopMode(mode) {
+  topMode = mode;
+  $('topHealth').classList.toggle('active', mode === 'health');
+  $('topOffline').classList.toggle('active', mode === 'offline');
+  $('topOnline').classList.toggle('active', mode === 'online');
+  $('healthView').style.display = mode === 'health' ? '' : 'none';
+  $('offlineView').style.display = mode === 'offline' ? '' : 'none';
+  $('onlineView').style.display = mode === 'online' ? '' : 'none';
+  if (mode === 'offline') {
+    checkPerfStatus();
+    loadPerfLatest();
   }
+}
+
+const PERF_CATALOG = [
+  ['matmul','MatMul','计算类','AICore（Cube）算力','profiler','FP16 矩阵相乘 2*M*N*K / kernel Duration'],
+  ['sin','Sin','计算类','AIVector 算力','profiler','FP32 向量 sin，aiv_vector_fops / Duration'],
+  ['roce','hccn_tool roce_test','网络类','RoCE 带宽','hccn_tool','hccn_tool -roce_test ib_send_bw 跨节点'],
+  ['hccs_cross','HCCS 跨机','网络类','HCCS 带宽（跨机）','mpirun+ascend-dmi','A3 超节点 mpirun+ascend-dmi --bw -t p2p --sp 2'],
+  ['h2d','H2D','IO类','H2D 带宽（PCIe 带宽）','ascend-dmi','Host 内存 → Device HBM'],
+  ['d2h','D2H','IO类','D2H 带宽（PCIe 带宽）','ascend-dmi','Device HBM → Host 内存'],
+  ['d2d_same','D2D 同 Device','IO类','D2D 带宽（HBM 带宽）','profiler','Device HBM → 同 Device HBM（MEMCPY_ASYNC）'],
+  ['d2d_cross','D2D 跨 Device','IO类','HCCS 带宽（机内）/ SIO 带宽（A3）','ascend-dmi','Device HBM → 跨 Device HBM'],
+];
+function initPerfCatalog() {
+  $('perfTests').innerHTML = PERF_CATALOG.map(t =>
+    `<label title="${t[5]}"><input type="checkbox" class="perfTestCb" value="${t[0]}" checked>${t[1]}（${t[2]}·${t[3]}）</label>`
+  ).join('');
+}
+function selectedPerfTests() {
+  return [...document.querySelectorAll('.perfTestCb:checked')].map(x => x.value);
+}
+let perfPollTimer = null;
+async function checkPerfStatus() {
+  try {
+    const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/status`);
+    if (!resp.ok) return;
+    const st = await resp.json();
+    if (st.running) {
+      $('btnPerfRun').disabled = true;
+      $('perfStatus').textContent = '压测进行中…' + (st.started_at ? '（开始于 ' + st.started_at + '）' : '');
+      if (!perfPollTimer) {
+        perfPollTimer = setInterval(async () => {
+          try {
+            const r2 = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/status`);
+            const st2 = await r2.json();
+            if (!st2.running) {
+              clearInterval(perfPollTimer);
+              perfPollTimer = null;
+              $('btnPerfRun').disabled = false;
+              $('perfStatus').textContent = '';
+              await loadPerfLatest();
+              loadPerfReport();
+              toast('压测完成', true);
+            }
+          } catch (e) {}
+        }, 2000);
+      }
+    } else if (!perfPollTimer) {
+      $('btnPerfRun').disabled = false;
+      if ($('perfStatus').textContent.startsWith('压测进行中')) $('perfStatus').textContent = '';
+    }
+  } catch (e) {}
+}
+async function runPerfTests() {
+  const tests = selectedPerfTests();
+  if (!tests.length) { toast('请至少选择一个测试项目', false); return; }
+  $('btnPerfRun').disabled = true;
+  $('perfStatus').textContent = '压测中（多节点采集/计算可能需要几十秒）…';
+  let alreadyRunning = false;
+  try {
+    const body = {
+      tests,
+      matmul_dtype: $('perfMatmulDtype').value,
+      sin_dtype: $('perfSinDtype').value,
+      matmul_size: Number($('perfMatmulSize').value),
+      sin_elements: Number($('perfSinElements').value),
+      copy_size_mb: Number($('perfCopySizeMB').value),
+      dmi_size_bytes: Number($('perfDmiSizeBytes').value),
+    };
+    const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/run`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+    });
+    if (!resp.ok) {
+      if (resp.status === 409) {
+        alreadyRunning = true;
+        toast('压测已在进行中', false);
+        await checkPerfStatus();
+        return;
+      }
+      toast('压测失败: ' + await resp.text(), false);
+      return;
+    }
+    const round = await resp.json();
+    renderPerfRound(round);
+    toast('压测完成: ' + round.id, true);
+  } catch (e) {
+    toast('压测失败: ' + e, false);
+  } finally {
+    if (!alreadyRunning) {
+      $('btnPerfRun').disabled = false;
+      $('perfStatus').textContent = '';
+    }
+  }
+}
+function renderPerfRound(round) {
+  const sums = round.summary || [];
+  if (!sums.length) {
+    $('perfSummaryBody').innerHTML = '<div class="muted">暂无数据</div>';
+  } else {
+    $('perfSummaryBody').innerHTML = `<table><thead><tr>
+      <th>类别</th><th>测试</th><th>部件</th><th>数据来源</th><th>节点数</th><th>有效样本数</th><th>均值</th><th>中位数</th><th>最小</th><th>最大</th><th>标准差</th><th>慢节点</th>
+    </tr></thead><tbody>` + sums.map(s => `<tr>
+      <td>${esc(s.category)}</td><td><b>${esc(s.name)}</b></td><td>${esc(s.component)}</td>
+      <td>${esc(s.data_source)}</td><td>${s.nodes}</td><td>${s.ok}</td><td>${s.mean}</td><td>${s.median}</td>
+      <td>${s.min}</td><td>${s.max}</td><td>${s.stddev}</td>
+      <td style="${s.slow_nodes && s.slow_nodes.length ? 'color:var(--red);font-weight:600' : ''}">${s.slow_nodes && s.slow_nodes.length ? esc(s.slow_nodes.join('；')) : '无'}</td>
+    </tr>`).join('') + `</tbody></table>`;
+  }
+  if (round.id) {
+    $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(round.id)}&t=${Date.now()}`;
+  }
+}
+async function loadPerfLatest() {
+  try {
+    const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/results`);
+    if (!resp.ok) return;
+    renderPerfRound(await resp.json());
+  } catch (e) {}
+}
+function loadPerfReport() {
+  $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?t=${Date.now()}`;
 }
 
 function stateLabel(s) {
@@ -1040,117 +1192,6 @@ async function refresh() {
   } catch(e) {}
 }
 
-const METRIC_COLORS = ['#2563eb','#dc2626','#16a34a','#d97706','#9333ea','#0891b2','#db2777','#65a30d'];
-
-async function loadMetrics() {
-  try {
-    const m = await getJSON('/center/business/' + encodeURIComponent(BIZ) + '/metrics');
-    renderMetrics(m);
-  } catch(e) {}
-}
-
-let latestMetrics = null;
-const hiddenEngines = new Set();
-
-function renderMetrics(m) {
-  latestMetrics = m;
-  const info = $('metricsInfo');
-  if (m.url) {
-    info.textContent = ' · ' + m.url + (m.last_error ? ' · 抓取失败：' + m.last_error : '');
-  } else {
-    info.textContent = ' · 未配置 vllm metrics 接口';
-  }
-  const engines = m.engines || {};
-  renderMetricChart('tpot', engines, 'tpot');
-  renderMetricChart('ttft', engines, 'ttft');
-  renderLegend(Object.keys(engines));
-}
-
-function renderLegend(names) {
-  const el = $('metricsLegend');
-  el.innerHTML = '';
-  names.forEach((name, i) => {
-    const hidden = hiddenEngines.has(name);
-    const item = document.createElement('span');
-    item.className = 'item' + (hidden ? ' off' : '');
-    const swatch = document.createElement('span');
-    swatch.className = 'swatch';
-    swatch.style.background = hidden ? '#d1d5db' : METRIC_COLORS[i % METRIC_COLORS.length];
-    item.appendChild(swatch);
-    item.appendChild(document.createTextNode('engine ' + name));
-    item.onclick = () => {
-      if (hiddenEngines.has(name)) hiddenEngines.delete(name); else hiddenEngines.add(name);
-      if (latestMetrics) renderMetrics(latestMetrics);
-    };
-    el.appendChild(item);
-  });
-}
-
-const metricCharts = {};
-
-function renderMetricChart(key, engines, field) {
-  const names = Object.keys(engines);
-  const datasets = names.map((name, i) => {
-    const color = METRIC_COLORS[i % METRIC_COLORS.length];
-    return {
-      label: 'engine ' + name,
-      data: engines[name].map(p => ({ x: p.ts, y: p[field] * 1000 })),
-      borderColor: color,
-      backgroundColor: color,
-      borderWidth: 1.5,
-      pointRadius: 0,
-      pointHitRadius: 4,
-      tension: 0.15,
-      spanGaps: true,
-      hidden: hiddenEngines.has(name),
-    };
-  });
-
-  const existing = metricCharts[key];
-  if (existing) {
-    existing.data.datasets = datasets;
-    existing.update('none');
-    return;
-  }
-  metricCharts[key] = new Chart($(key + 'Chart'), {
-    type: 'line',
-    data: { datasets },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false,
-      parsing: false,
-      normalized: true,
-      interaction: { mode: 'nearest', intersect: false },
-      scales: {
-        x: {
-          type: 'linear',
-          ticks: { callback: v => fmtClock(v), maxTicksLimit: 8 },
-          grid: { display: false },
-        },
-        y: {
-          beginAtZero: true,
-          ticks: { callback: v => fmtMs(v), maxTicksLimit: 6 },
-        },
-      },
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          callbacks: {
-            title: items => items.length ? fmtClock(items[0].parsed.x) : '',
-            label: ctx => ctx.dataset.label + ': ' + fmtMs(ctx.parsed.y),
-          },
-        },
-      },
-    },
-  });
-}
-
-function fmtMs(ms) {
-  if (ms >= 1000) return (ms / 1000).toFixed(2) + 's';
-  if (ms >= 1) return (ms >= 100 ? ms.toFixed(0) : ms.toFixed(1)) + 'ms';
-  return (ms * 1000).toFixed(0) + 'µs';
-}
 function fmtClock(ts) {
   const d = new Date(ts * 1000);
   const p = n => String(n).padStart(2, '0');
@@ -1281,10 +1322,11 @@ $('btnThresholdsDefault').onclick = () => {
   };
 });
 
+initPerfCatalog();
+loadPerfLatest();
+checkPerfStatus();
 refresh();
 setInterval(refresh, 5000);
-loadMetrics();
-setInterval(loadMetrics, 20000);
 loadCurrent();
 // Keep the progress view live (1s) while it is the active tab.
 setInterval(() => { if (historyMode === 'profiler' && activeTab() === 'progress') loadProgressDetail(selectedTs); }, 1000);
