@@ -25,9 +25,9 @@ th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border);whit
 .hm-legend{display:flex;align-items:center;gap:0;margin:0 0 14px;font-size:12px;color:var(--muted)}
 .hm-legend-label{font-size:12px;color:var(--muted)}
 .hm-legend-label:first-child{margin-right:8px}.hm-legend-label:last-child{margin-left:8px}
-.hm-sw{display:inline-block;width:32px;height:14px;border-radius:0}
-.hm-sw.slow-deep{background:hsl(28 88% 30%)}.hm-sw.slow-light{background:hsl(28 88% 72%)}
-.hm-sw.fast-light{background:hsl(210 75% 88%)}.hm-sw.fast-deep{background:hsl(210 75% 40%)}
+.hm-sw{display:inline-block;width:28px;height:14px;border-radius:0}
+.hm-sw.slow-deep{background:hsl(28 88% 30%)}.hm-sw.slow-mid{background:hsl(28 88% 48%)}.hm-sw.slow-light{background:hsl(28 88% 68%)}
+.hm-sw.fast-light{background:hsl(210 75% 88%)}.hm-sw.fast-mid{background:hsl(210 75% 64%)}.hm-sw.fast-deep{background:hsl(210 75% 40%)}
 .hm-block{margin:0 0 20px}.hm-block:last-child{margin-bottom:0}
 .hm-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px;margin:0 0 8px}
 .hm-head h3{margin:0;font-size:13px}.hm-sub{font-size:12px;color:var(--muted)}
@@ -100,7 +100,7 @@ th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border);whit
 	sb.WriteString(`</tbody></table></div></div>`)
 
 	sb.WriteString(`<div class="card"><h2>指标热力图</h2><div class="body">`)
-	sb.WriteString(`<div class="hm-legend"><span class="hm-legend-label">数值低</span><i class="hm-sw slow-deep"></i><i class="hm-sw slow-light"></i><i class="hm-sw fast-light"></i><i class="hm-sw fast-deep"></i><span class="hm-legend-label">数值高</span></div>`)
+	sb.WriteString(`<div class="hm-legend"><span class="hm-legend-label">数值低</span><i class="hm-sw slow-deep"></i><i class="hm-sw slow-mid"></i><i class="hm-sw slow-light"></i><i class="hm-sw fast-light"></i><i class="hm-sw fast-mid"></i><i class="hm-sw fast-deep"></i><span class="hm-legend-label">数值高</span></div>`)
 	sb.WriteString(generateHeatmapsHTML(round))
 	sb.WriteString(`</div></div>`)
 

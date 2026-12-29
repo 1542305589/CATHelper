@@ -70,7 +70,7 @@ func TestGenerateHTMLNewReportLayout(t *testing.T) {
 		"<th>类别</th><th>算子名称</th><th>压测部件</th>",
 		"<th>测试用例说明</th>",
 		"<h2>指标热力图</h2>",
-		"hm-sw slow-deep", "hm-sw slow-light", "hm-sw fast-light", "hm-sw fast-deep",
+		"hm-sw slow-deep", "hm-sw slow-mid", "hm-sw slow-light", "hm-sw fast-light", "hm-sw fast-mid", "hm-sw fast-deep",
 		"aclnnMatmul", "aclnnSin", "aclrtMemcpyAsync", "rtIpc+aclrtMemcpyAsync",
 		"d2d_hbm_read_bw", "HCCS 带宽（机内）·单向", "HCCS 带宽（机内）·双向",
 		"AICore", "VectorCore",
@@ -90,6 +90,9 @@ func TestGenerateHTMLNewReportLayout(t *testing.T) {
 		if strings.Contains(html, gone) {
 			t.Errorf("report HTML still contains old content %q", gone)
 		}
+	}
+	if got := strings.Count(html, `class="hm-sw `); got != 6 {
+		t.Errorf("heatmap legend swatches = %d, want 6", got)
 	}
 	if strings.Contains(html, "10.0.0.1:15424") {
 		t.Errorf("basic info/heatmap labels should not expose :port")
