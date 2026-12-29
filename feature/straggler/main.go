@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -60,6 +61,11 @@ func main() {
 	profilerDir := ""
 	kpiDir := ""
 	snapshotDir := "/modeldata/cm-snapshot"
+	snapshotDirExplicit := false
+	catmonitorSnapshot := ""
+	catmonitorBin := ""
+	catmonitorConfig := ""
+	catmonitorWorkdir := ""
 	stateDir := ""
 	installCacheDir := ""
 
@@ -129,6 +135,15 @@ func main() {
 			kpiDir = val
 		case "--snapshot-dir":
 			snapshotDir = val
+			snapshotDirExplicit = true
+		case "--catmonitor-snapshot":
+			catmonitorSnapshot = val
+		case "--catmonitor-bin":
+			catmonitorBin = val
+		case "--catmonitor-config":
+			catmonitorConfig = val
+		case "--catmonitor-workdir":
+			catmonitorWorkdir = val
 		case "--center-port":
 			if parsed, err := strconv.Atoi(val); err == nil && parsed > 0 {
 				centerPort = parsed
@@ -212,7 +227,19 @@ func main() {
 
 		cfg := daemon.DefaultConfig()
 		cfg.ProfilerDir = profilerDir
-		cfg.SnapshotDir = snapshotDir
+		cfg.CatmonitorSnapshot = catmonitorSnapshot
+		cfg.CatmonitorBin = catmonitorBin
+		cfg.CatmonitorConfig = catmonitorConfig
+		cfg.CatmonitorWorkdir = catmonitorWorkdir
+		if !snapshotDirExplicit && catmonitorSnapshot != "" {
+			if strings.EqualFold(filepath.Ext(catmonitorSnapshot), ".json") {
+				cfg.SnapshotDir = filepath.Dir(catmonitorSnapshot)
+			} else {
+				cfg.SnapshotDir = catmonitorSnapshot
+			}
+		} else {
+			cfg.SnapshotDir = snapshotDir
+		}
 		cfg.KpiDir = kpiDir
 		cfg.StateDir = stateDir
 		cfg.InstallCacheDir = installCacheDir

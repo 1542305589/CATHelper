@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/config"
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/healthcheck"
 	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/profiling/detector"
 )
 
@@ -39,6 +40,8 @@ type Daemon struct {
 	lastReportReason   string
 	lastReportStage    string
 	containerCaps      map[string]containerCapabilities // runtime readiness reported by host daemon
+	healthResult       healthcheck.Result               // cached CATMonitor health check from host daemon
+	healthFetchedAt    time.Time
 }
 
 // containerCapabilities mirrors the readiness fields returned by the host

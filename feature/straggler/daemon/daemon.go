@@ -61,6 +61,7 @@ type Daemon struct {
 	containers        map[string]ContainerCapabilities
 	managedContainers map[string]bool
 	containerJobs     map[string]*containerJob
+	health            daemonHealthState
 
 	// managed (center-node) matching state — in-memory only, never persisted.
 	// A daemon matches at most one center; the center re-generates the key per

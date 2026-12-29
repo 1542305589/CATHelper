@@ -14,19 +14,23 @@ import (
 
 // Config holds the daemon's run-time configuration (the --daemon CLI flags).
 type Config struct {
-	ProfilerDir     string            // profiler 采集落盘根目录（--profiler-dir=，必填；传给 dyno 的 --log-file）
-	SnapshotDir     string            // CATMonitor 健康快照目录（--snapshot-dir=，默认 /modeldata/cm-snapshot）
-	KpiDir          string            // KPI 原始样本目录（--kpi-dir=，可选；仅转发给中心，不在守护进程本地检测）
-	Interval        time.Duration     // 循环周期，默认 600s
-	Port            int               // HTTP 端口，默认 8080
-	CollectWait     time.Duration     // dyno 触发成功后的等待秒数，默认 60s
-	Iterations      int               // dyno nputrace 采集迭代数（--profiler-iterations=，默认 3，>=1 任意）
-	DynoBin         string            // dyno 可执行路径（build.sh 用 .deb 装到系统，启动时 PATH 解析）
-	DynologBin      string            // dynolog 可执行路径（build.sh 用 .deb 装到系统，启动时 PATH 解析）
-	Thresholds      config.Thresholds // independent detection thresholds (per-daemon, adjustable at runtime)
-	DebugOutput     bool              // --debug-output：结果含所有正常卡的诊断分
-	StateDir        string            // host daemon persistent node state directory (empty = no persistence)
-	InstallCacheDir string            // host cache for container install packages (default ./daemon_install_cache)
+	ProfilerDir        string            // profiler 采集落盘根目录（--profiler-dir=，必填；传给 dyno 的 --log-file）
+	SnapshotDir        string            // CATMonitor 快照目录（用于性能测试拓扑信息）
+	CatmonitorSnapshot string            // CATMonitor snapshot.json 路径或目录（--catmonitor-snapshot=）
+	CatmonitorBin      string            // CATMonitor 二进制路径（--catmonitor-bin=，快照不可用时回退执行 health -o json）
+	CatmonitorConfig   string            // 传给 catmonitor health 的 --config 路径（可选）
+	CatmonitorWorkdir  string            // 执行 catmonitor health 时的工作目录（可选）
+	KpiDir             string            // KPI 原始样本目录（--kpi-dir=，可选；仅转发给中心，不在守护进程本地检测）
+	Interval           time.Duration     // 循环周期，默认 600s
+	Port               int               // HTTP 端口，默认 8080
+	CollectWait        time.Duration     // dyno 触发成功后的等待秒数，默认 60s
+	Iterations         int               // dyno nputrace 采集迭代数（--profiler-iterations=，默认 3，>=1 任意）
+	DynoBin            string            // dyno 可执行路径（build.sh 用 .deb 装到系统，启动时 PATH 解析）
+	DynologBin         string            // dynolog 可执行路径（build.sh 用 .deb 装到系统，启动时 PATH 解析）
+	Thresholds         config.Thresholds // independent detection thresholds (per-daemon, adjustable at runtime)
+	DebugOutput        bool              // --debug-output：结果含所有正常卡的诊断分
+	StateDir           string            // host daemon persistent node state directory (empty = no persistence)
+	InstallCacheDir    string            // host cache for container install packages (default ./daemon_install_cache)
 }
 
 // DefaultConfig returns a Config with sensible defaults (CLI overrides).

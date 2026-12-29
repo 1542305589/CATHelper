@@ -67,6 +67,29 @@
   .perf-row label { font-size:13px; display:inline-flex; align-items:center; gap:4px; margin-right:12px; }
   .perf-row input[type=number] { width:96px; }
   .perf-report-frame { width:100%; height:70vh; border:1px solid var(--border); border-radius:8px; background:#fff; }
+  .health-grid { display:grid; gap:12px; }
+  .health-node { border:1px solid var(--border); border-radius:10px; background:#fff; overflow:hidden; }
+  .health-node-head { display:flex; align-items:center; gap:10px; padding:12px 14px; background:#f8fafc; border-bottom:1px solid var(--border); flex-wrap:wrap; }
+  .health-node-title { font-weight:600; font-size:14px; }
+  .health-score { margin-left:auto; display:flex; align-items:baseline; gap:4px; font-weight:700; font-size:24px; line-height:1; }
+  .health-score small { font-size:12px; color:var(--muted); font-weight:400; }
+  .health-meta { padding:8px 14px 0; display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; font-size:12px; color:var(--muted); }
+  .health-components { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; padding:12px 14px; }
+  .health-comp { border:1px solid var(--border); border-radius:8px; padding:10px; background:#fafafa; }
+  .health-comp-head { display:flex; justify-content:space-between; font-size:12px; font-weight:600; margin-bottom:6px; }
+  .health-bar { height:6px; background:#e5e7eb; border-radius:999px; overflow:hidden; margin-bottom:6px; }
+  .health-bar > span { display:block; height:100%; background:var(--green); border-radius:999px; }
+  .health-bar > span.warn { background:var(--amber); }
+  .health-bar > span.bad { background:var(--red); }
+  .health-deduction { font-size:11px; color:var(--red); margin-top:2px; }
+  .health-missing { margin:0 14px 12px; padding:8px 10px; border-radius:8px; background:#fff7ed; color:#9a3412; font-size:12px; }
+  .health-error { margin:0 14px 12px; padding:8px 10px; border-radius:8px; background:#fef2f2; color:#991b1b; font-size:12px; white-space:pre-wrap; }
+  .health-source { font-size:11px; padding:1px 7px; border-radius:999px; background:#eef2ff; color:var(--primary); }
+  .tag { display:inline-block; padding:1px 7px; border-radius:999px; background:#eef2ff; color:var(--primary); font-size:11px; margin-left:4px; }
+  .badge.grade-excellent { background:var(--green); }
+  .badge.grade-good { background:var(--primary); }
+  .badge.grade-warning { background:var(--amber); }
+  .badge.grade-critical { background:var(--red); }
   #kpiMetricTabs { flex-wrap:wrap; row-gap:4px; }
   #kpiMetricTabs button { white-space:nowrap; padding:7px 10px; }
   .tab-body { padding:14px; }
@@ -107,8 +130,14 @@
 
 <div class="single-wrap" id="healthView" style="display:none;">
   <div class="card">
-    <h2>健康检查</h2>
-    <div class="body"><div class="empty">健康检查功能暂未开放</div></div>
+    <h2>健康检查 <span id="healthCount" class="muted"></span><span id="healthUpdated" class="muted" style="margin-left:8px;"></span></h2>
+    <div class="body">
+      <div class="row" style="margin-bottom:12px; align-items:center; gap:10px;">
+        <button onclick="loadHealth(true)">刷新健康检查</button>
+        <span class="muted">CATMonitor 宿主机健康检查结果；与离线压测相互独立</span>
+      </div>
+      <div id="healthBody" class="health-grid"><div class="empty">加载中…</div></div>
+    </div>
   </div>
 </div>
 
@@ -374,9 +403,99 @@ function setTopMode(mode) {
   $('healthView').style.display = mode === 'health' ? '' : 'none';
   $('offlineView').style.display = mode === 'offline' ? '' : 'none';
   $('onlineView').style.display = mode === 'online' ? '' : 'none';
+  if (mode === 'health') {
+    loadHealth(false);
+  }
   if (mode === 'offline') {
     checkPerfStatus();
     loadPerfLatest();
+  }
+}
+
+const HEALTH_COMPONENT_ORDER = ['cpu','memory','disk','gpu','npu','network','chassis'];
+function fmtHealthPenalty(v) {
+  const n = Number(v) || 0;
+  return Math.abs(n - Math.round(n)) < 1e-9 ? String(Math.round(n)) : n.toFixed(1);
+}
+function healthGradeClass(grade) {
+  return {Excellent:'grade-excellent', Good:'grade-good', Warning:'grade-warning', Critical:'grade-critical'}[grade] || '';
+}
+function renderHealth(nodes) {
+  const el = $('healthBody');
+  $('healthCount').textContent = nodes.length ? `（${nodes.length} 个节点）` : '';
+  if (!nodes.length) {
+    el.innerHTML = '<div class="empty">暂无业务节点</div>';
+    return;
+  }
+  el.innerHTML = nodes.map(n => {
+    const h = n.health || {};
+    const available = !!h.available;
+    const grade = h.grade || '';
+    const gradeClass = healthGradeClass(grade);
+    const scoreText = available ? esc(String(h.score)) : '—';
+    const source = h.source === 'snapshot' ? 'CATMonitor 快照' : (h.source === 'binary' ? 'catmonitor 二进制' : '');
+    const rawTs = h.timestamp && !String(h.timestamp).startsWith('0001-') ? timeFmt(h.timestamp) : '—';
+    const age = h.age_sec != null && h.age_sec > 0 ? `（${h.age_sec}s 前）` : '';
+    const containers = (n.containers || []).map(c => `<span class="tag">${esc(c)}</span>`).join('');
+    const comps = h.components || {};
+    const keys = [
+      ...HEALTH_COMPONENT_ORDER.filter(k => comps[k]),
+      ...Object.keys(comps).filter(k => !HEALTH_COMPONENT_ORDER.includes(k)).sort(),
+    ];
+    const compHtml = keys.map(k => {
+      const c = comps[k] || {};
+      const max = Number(c.max || 0);
+      const sc = Number(c.score || 0);
+      const pct = max > 0 ? Math.max(0, Math.min(100, sc / max * 100)) : 0;
+      const ratio = max > 0 ? sc / max : 0;
+      const barClass = ratio >= 0.9 ? '' : (ratio >= 0.75 ? 'warn' : 'bad');
+      const ded = (c.deductions || []).map(d =>
+        `<div class="health-deduction">${esc(d.rule || '')}（-${esc(fmtHealthPenalty(d.penalty))}）</div>`).join('');
+      return `<div class="health-comp">
+        <div class="health-comp-head"><span>${esc(k.toUpperCase())}</span><span>${sc} / ${max}</span></div>
+        <div class="health-bar"><span class="${barClass}" style="width:${pct.toFixed(1)}%"></span></div>
+        ${ded}
+      </div>`;
+    }).join('');
+    const missing = (h.missing_components || []).map(m => `${m.component}: ${m.reason}`).join('；');
+    const warnings = [];
+    if (h.stale) warnings.push('快照已过期');
+    if (n.error) warnings.push(n.error);
+    if (h.error) warnings.push(h.error);
+    const errorHtml = warnings.length ? `<div class="health-error">${esc(warnings.join('；'))}</div>` : '';
+    const missingHtml = missing ? `<div class="health-missing">缺失部件：${esc(missing)}</div>` : '';
+    const nodeState = n.node_state || 'disconnected';
+    return `<div class="health-node">
+      <div class="health-node-head">
+        <span class="health-node-title">${esc(n.node_addr)}</span>
+        <span class="badge ${esc(nodeState)}">${esc(stateLabel(nodeState))}</span>
+        ${grade ? `<span class="badge ${gradeClass}">${esc(grade)}</span>` : ''}
+        ${h.stale ? '<span class="badge grade-warning">stale</span>' : ''}
+        <span class="health-score">${scoreText}<small>/ 100</small></span>
+      </div>
+      <div class="health-meta">
+        ${containers ? `<span>容器：${containers}</span>` : ''}
+        <span>服务器类型：${esc(h.server_type || '—')}</span>
+        <span>数据来源：${esc(source || '—')}</span>
+        <span>快照时间：${esc(rawTs)}${age ? ' ' + esc(age) : ''}</span>
+      </div>
+      ${errorHtml}
+      ${compHtml ? `<div class="health-components">${compHtml}</div>` : ''}
+      ${missingHtml}
+    </div>`;
+  }).join('');
+}
+async function loadHealth(force) {
+  try {
+    const url = '/center/business/' + encodeURIComponent(BIZ) + '/health' + (force ? '?refresh=1' : '');
+    const data = await getJSON(url);
+    renderHealth(data.nodes || []);
+    $('healthUpdated').textContent = ' · 更新于 ' + new Date().toLocaleTimeString();
+    if (force) {
+      setTimeout(() => { if (topMode === 'health') loadHealth(false); }, 1500);
+    }
+  } catch (e) {
+    $('healthBody').innerHTML = '<div class="empty">加载失败：' + esc(e.message) + '</div>';
   }
 }
 
@@ -610,7 +729,7 @@ function loadPerfReport() {
 }
 
 function stateLabel(s) {
-  return {healthy:'已匹配', unmatched:'未匹配', other:'已和其他中心匹配', report_failed:'上报失败', reported_failed:'上报失败', disconnected:'断连'}[s] || s;
+  return {healthy:'已匹配', unmatched:'未匹配', other:'已和其他中心匹配', incompatible:'协议不兼容', report_failed:'上报失败', reported_failed:'上报失败', disconnected:'断连'}[s] || s;
 }
 function timeFmt(s) {
   if (!s) return '—';
@@ -1307,6 +1426,7 @@ async function refresh() {
       renderKPIHistory(k.runs || []);
     }
   } catch(e) {}
+  if (topMode === 'health') loadHealth(false);
 }
 
 function fmtClock(ts) {

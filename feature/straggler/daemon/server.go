@@ -59,6 +59,7 @@ func (d *Daemon) httpServer() *http.Server {
 	mux.HandleFunc("GET /daemon/match_status", requireCenterProtocol(d.handleDaemonMatchStatus))
 	mux.HandleFunc("GET /daemon/perf_info", requireCenterProtocol(d.handlePerfInfo))
 	mux.HandleFunc("POST /daemon/perf_test", requireCenterProtocol(d.handlePerfTest))
+	mux.HandleFunc("GET /daemon/health", requireCenterProtocol(d.handleDaemonHealth))
 	mux.HandleFunc("GET /straggler/progress/{id}", d.handleProgressByID)
 	return &http.Server{Addr: fmt.Sprintf(":%d", d.cfg.Port), Handler: withDaemonProtocol(mux)}
 }

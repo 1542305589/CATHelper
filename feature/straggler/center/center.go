@@ -90,6 +90,7 @@ func (c *Center) Run(ctx context.Context) error {
 	}()
 
 	go c.heartbeatLoop()
+	go c.healthLoop(ctx)
 	go c.scheduleLoop()
 	go c.metricsLoop()
 	go c.kpiDetectLoop(ctx)

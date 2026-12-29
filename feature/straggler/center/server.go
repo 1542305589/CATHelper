@@ -50,6 +50,7 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("GET /center/business/{name}/history", c.handleBusinessHistory)
 	mux.HandleFunc("GET /center/business/{name}/progress", c.handleBusinessProgress)
 	mux.HandleFunc("GET /center/business/{name}/console", c.handleBusinessConsole)
+	mux.HandleFunc("GET /center/business/{name}/health", c.handleBusinessHealth)
 	mux.HandleFunc("GET /center/business/{name}/perf", c.handlePerfConsole)
 	mux.HandleFunc("GET /center/business/{name}/perf/info", c.handlePerfInfo)
 	mux.HandleFunc("POST /center/business/{name}/perf/run", c.handlePerfRun)
