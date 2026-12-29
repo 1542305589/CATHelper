@@ -146,8 +146,14 @@
     </div>
   </div>
   <div class="card">
-    <h2>跨节点汇总</h2>
-    <div class="body" id="perfSummaryBody"><div class="muted">暂无数据</div></div>
+    <h2>历史压测结果 <span id="perfHistoryCount" class="muted"></span></h2>
+    <div class="body" style="overflow:auto; max-height:36vh;">
+      <table>
+        <thead><tr><th>#</th><th>压测时间</th><th>结果 ID</th></tr></thead>
+        <tbody id="perfHistoryBody"></tbody>
+      </table>
+      <div id="perfHistoryEmpty" class="empty">暂无历史结果</div>
+    </div>
   </div>
   <div class="card">
     <h2>分析报告</h2>
@@ -357,6 +363,7 @@ let latestProfilerCycles = [];
 let latestKPIIntervalSec = 60;
 let latestMinIntervalSec = 300;
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const escJS = s => String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n');
 
 let topMode = 'online';
 function setTopMode(mode) {
@@ -426,7 +433,6 @@ function finishPerfRunUI(stopped) {
     toast('压测已停止', true);
   } else {
     loadPerfLatest();
-    loadPerfReport();
     toast('压测完成', true);
   }
 }
@@ -527,6 +533,7 @@ async function runPerfTests() {
     const round = await resp.json();
     if (perfStopping) return;
     renderPerfRound(round);
+    await loadPerfHistory();
     toast('压测完成: ' + round.id, true);
   } catch (e) {
     if (!perfStopping) toast('压测失败: ' + e, false);
@@ -539,33 +546,67 @@ async function runPerfTests() {
     }
   }
 }
+let perfHistoryIds = [];
+let perfSelectedId = null;
+function fmtPerfID(id) {
+  const m = String(id || '').match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : id;
+}
+function renderPerfHistory(ids) {
+  perfHistoryIds = ids || [];
+  $('perfHistoryCount').textContent = perfHistoryIds.length ? `（${perfHistoryIds.length}）` : '';
+  $('perfHistoryEmpty').style.display = perfHistoryIds.length ? 'none' : 'block';
+  $('perfHistoryBody').innerHTML = perfHistoryIds.map((id, i) => `<tr data-id="${esc(id)}" class="${id === perfSelectedId ? 'selected' : ''}" onclick="selectPerfHistory('${escJS(id)}')">
+    <td>${i + 1}</td>
+    <td>${esc(fmtPerfID(id))}</td>
+    <td>${esc(id)}</td>
+  </tr>`).join('');
+}
+function selectPerfHistory(id) {
+  perfSelectedId = id;
+  document.querySelectorAll('#perfHistoryBody tr').forEach(tr => {
+    tr.classList.toggle('selected', tr.getAttribute('data-id') === id);
+  });
+  $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(id)}&t=${Date.now()}`;
+}
+async function loadPerfHistory() {
+  try {
+    const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/history`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const ids = data.ids || [];
+    if (!perfSelectedId && ids.length) {
+      perfSelectedId = ids[0];
+      $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(perfSelectedId)}&t=${Date.now()}`;
+    } else if (perfSelectedId && !ids.includes(perfSelectedId)) {
+      perfSelectedId = ids.length ? ids[0] : null;
+      if (perfSelectedId) {
+        $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(perfSelectedId)}&t=${Date.now()}`;
+      }
+    }
+    renderPerfHistory(ids);
+  } catch (e) {}
+}
 function renderPerfRound(round) {
-  const sums = round.summary || [];
-  if (!sums.length) {
-    $('perfSummaryBody').innerHTML = '<div class="muted">暂无数据</div>';
-  } else {
-    $('perfSummaryBody').innerHTML = `<table><thead><tr>
-      <th>类别</th><th>测试</th><th>部件</th><th>数据来源</th><th>节点数</th><th>有效样本数</th><th>均值</th><th>中位数</th><th>最小</th><th>最大</th><th>标准差</th><th>慢节点</th>
-    </tr></thead><tbody>` + sums.map(s => `<tr>
-      <td>${esc(s.category)}</td><td><b>${esc(s.name)}</b></td><td>${esc(s.component)}</td>
-      <td>${esc(s.data_source)}</td><td>${s.nodes}</td><td>${s.ok}</td><td>${s.mean}</td><td>${s.median}</td>
-      <td>${s.min}</td><td>${s.max}</td><td>${s.stddev}</td>
-      <td style="${s.slow_nodes && s.slow_nodes.length ? 'color:var(--red);font-weight:600' : ''}">${s.slow_nodes && s.slow_nodes.length ? esc(s.slow_nodes.join('；')) : '无'}</td>
-    </tr>`).join('') + `</tbody></table>`;
-  }
-  if (round.id) {
+  if (round && round.id) {
+    perfSelectedId = round.id;
     $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(round.id)}&t=${Date.now()}`;
   }
 }
 async function loadPerfLatest() {
   try {
     const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/results`);
-    if (!resp.ok) return;
+    if (!resp.ok) { await loadPerfHistory(); return; }
     renderPerfRound(await resp.json());
+    await loadPerfHistory();
   } catch (e) {}
 }
 function loadPerfReport() {
-  $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?t=${Date.now()}`;
+  if (perfSelectedId) {
+    $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(perfSelectedId)}&t=${Date.now()}`;
+  } else {
+    $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?t=${Date.now()}`;
+  }
 }
 
 function stateLabel(s) {
