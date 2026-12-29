@@ -391,7 +391,13 @@ const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(
 const escJS = s => String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n');
 
 let topMode = 'online';
-function setTopMode(mode) {
+const TOP_MODES = ['health', 'offline', 'online'];
+function normalizeTopMode(mode) {
+  mode = String(mode || '').replace(/^#/, '').toLowerCase();
+  return TOP_MODES.includes(mode) ? mode : 'online';
+}
+function applyTopMode(mode) {
+  mode = normalizeTopMode(mode);
   topMode = mode;
   $('topHealth').classList.toggle('active', mode === 'health');
   $('topOffline').classList.toggle('active', mode === 'offline');
@@ -407,6 +413,19 @@ function setTopMode(mode) {
     loadPerfLatest();
   }
 }
+function setTopMode(mode) {
+  mode = normalizeTopMode(mode);
+  applyTopMode(mode);
+  if (location.hash !== '#' + mode) {
+    location.hash = mode;
+  }
+}
+window.addEventListener('hashchange', () => {
+  const mode = normalizeTopMode(location.hash);
+  if (mode !== topMode) {
+    applyTopMode(mode);
+  }
+});
 
 const HEALTH_COMPONENT_ORDER = ['cpu','memory','disk','gpu','npu','network','chassis'];
 function fmtHealthPenalty(v) {
@@ -1553,8 +1572,15 @@ $('btnThresholdsDefault').onclick = () => {
 
 initPerfCatalog();
 setPerfButton(false);
-loadPerfLatest();
-checkPerfStatus();
+const initialTopMode = normalizeTopMode(location.hash);
+if (location.hash !== '#' + initialTopMode) {
+  if (history.replaceState) {
+    history.replaceState(null, '', '#' + initialTopMode);
+  } else {
+    location.hash = initialTopMode;
+  }
+}
+applyTopMode(initialTopMode);
 refresh();
 setInterval(refresh, 5000);
 loadCurrent();
