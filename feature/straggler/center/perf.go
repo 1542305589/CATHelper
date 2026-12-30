@@ -339,7 +339,22 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		}
 		reason := func() string {
 			if len(h.Reasons) > 0 {
-				return "health: " + strings.Join(h.Reasons, "; ")
+				cleaned := make([]string, 0, len(h.Reasons))
+				seen := map[string]bool{}
+				for _, r := range h.Reasons {
+					r = strings.TrimSpace(r)
+					for strings.HasPrefix(strings.ToLower(r), "health:") {
+						r = strings.TrimSpace(r[len("health:"):])
+					}
+					if r == "" || seen[r] {
+						continue
+					}
+					seen[r] = true
+					cleaned = append(cleaned, r)
+				}
+				if len(cleaned) > 0 {
+					return "health: " + strings.Join(cleaned, "; ")
+				}
 			}
 			return "health: node skipped"
 		}
@@ -347,7 +362,7 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 			return true, reason()
 		}
 		if perfContains(h.SkipTests, testID) {
-			return true, "health: skip " + testID + ": " + reason()
+			return true, "health: skip " + testID + ": " + strings.TrimPrefix(reason(), "health: ")
 		}
 		return false, ""
 	}

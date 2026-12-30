@@ -99,6 +99,30 @@ func TestGenerateHTMLNewReportLayout(t *testing.T) {
 	}
 }
 
+func TestSkippedHeatmapTooltipIsClean(t *testing.T) {
+	raw := "health: skip matmul: health: health: npu util>95%; health: npudev 7/0 util=100%"
+	tip := skippedCellTip("节点 10.0.0.1 · device 7", raw, "skipped")
+	for _, want := range []string{
+		"节点 10.0.0.1 · device 7",
+		"已跳过 · 健康检查",
+		"原因：",
+		"• npu util>95%",
+		"• npudev 7/0 util=100%",
+	} {
+		if !strings.Contains(tip, want) {
+			t.Errorf("skipped tooltip missing %q:\n%s", want, tip)
+		}
+	}
+	for _, gone := range []string{"health:", "skip matmul:"} {
+		if strings.Contains(tip, gone) {
+			t.Errorf("skipped tooltip still contains noisy prefix %q:\n%s", gone, tip)
+		}
+	}
+	if strings.Count(tip, "npu util>95%") != 1 {
+		t.Errorf("skipped tooltip duplicated reasons:\n%s", tip)
+	}
+}
+
 func TestPairHeatmapsStackTargetNodeDevices(t *testing.T) {
 	for _, testID := range []string{"hccs_cross", "roce"} {
 		round := &Round{

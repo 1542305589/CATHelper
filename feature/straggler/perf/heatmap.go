@@ -227,6 +227,63 @@ func heatBlockHeader(s Summary) string {
 		esc(title), esc(meta))
 }
 
+func skippedCellTip(prefix, raw, status string) string {
+	if status != "skipped" {
+		msg := raw
+		if msg == "" {
+			msg = status
+		}
+		return fmt.Sprintf("%s\n状态：%s", prefix, msg)
+	}
+	healthSkip := false
+	reasons := make([]string, 0)
+	if raw != "" && raw != status {
+		s := strings.TrimSpace(raw)
+		if strings.Contains(strings.ToLower(s), "health:") {
+			healthSkip = true
+		}
+		strip := func(v string) string {
+			v = strings.TrimSpace(v)
+			for {
+				lv := strings.ToLower(v)
+				switch {
+				case strings.HasPrefix(lv, "health:"):
+					v = strings.TrimSpace(v[len("health:"):])
+				case strings.HasPrefix(lv, "skip "):
+					idx := strings.Index(v, ":")
+					if idx < 0 {
+						return v
+					}
+					v = strings.TrimSpace(v[idx+1:])
+				default:
+					return v
+				}
+			}
+		}
+		seen := map[string]bool{}
+		for _, part := range strings.Split(s, ";") {
+			part = strip(part)
+			if part == "" || seen[part] {
+				continue
+			}
+			seen[part] = true
+			reasons = append(reasons, part)
+		}
+	}
+	header := "已跳过"
+	if healthSkip {
+		header += " · 健康检查"
+	}
+	lines := []string{prefix, header}
+	if len(reasons) > 0 {
+		lines = append(lines, "原因：")
+		for _, r := range reasons {
+			lines = append(lines, "• "+r)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func singleHeatmap(round *Round, s Summary, st heatStats) string {
 	base := strings.TrimSuffix(s.ID, "_bidir")
 	rows := make([]hmAxis, 0, len(round.Nodes))
@@ -303,8 +360,8 @@ func singleHeatmap(round *Round, s Summary, st heatStats) string {
 				if msg == "" {
 					msg = t.Status
 				}
-				tip := fmt.Sprintf("节点 %s · device %d\n状态：%s", nodeHost(n.Node), t.Device, msg)
-				cells[key] = heatCell{tip: tip}
+				prefix := fmt.Sprintf("节点 %s · device %d", nodeHost(n.Node), t.Device)
+				cells[key] = heatCell{tip: skippedCellTip(prefix, msg, t.Status)}
 			}
 		}
 	}
@@ -399,15 +456,15 @@ func pairHeatmaps(round *Round, s Summary, st heatStats) string {
 				if msg == "" {
 					msg = t.Status
 				}
-				var tip string
+				var prefix string
 				if base == "d2d_cross" {
-					tip = fmt.Sprintf("节点 %s · 源 device %d → %s\n状态：%s",
-						nodeHost(g.nodeKey), srcDev, peerTip, msg)
+					prefix = fmt.Sprintf("节点 %s · 源 device %d → %s",
+						nodeHost(g.nodeKey), srcDev, peerTip)
 				} else {
-					tip = fmt.Sprintf("源节点 %s/device %d → %s\n状态：%s",
-						nodeHost(g.nodeKey), srcDev, peerTip, msg)
+					prefix = fmt.Sprintf("源节点 %s/device %d → %s",
+						nodeHost(g.nodeKey), srcDev, peerTip)
 				}
-				cells[key] = heatCell{tip: tip}
+				cells[key] = heatCell{tip: skippedCellTip(prefix, msg, t.Status)}
 			}
 		}
 		devices := make([]int, 0, len(devSet))
