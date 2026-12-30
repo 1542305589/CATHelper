@@ -106,6 +106,13 @@ function toast(msg) {
   setTimeout(() => { el.style.opacity = 0; }, 3000);
 }
 function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function fmtStartedAt(s) {
+  if (!s) return '';
+  const d = new Date(s);
+  if (isNaN(d)) return s;
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
 function selectedTests() {
   return [...document.querySelectorAll('.testCb:checked')].map(x => x.value);
 }
@@ -117,7 +124,7 @@ async function checkPerfStatus() {
     const st = await resp.json();
     if (st.running) {
       $('btnRun').disabled = true;
-      $('status').textContent = '压测进行中…' + (st.started_at ? '（开始于 ' + st.started_at + '）' : '');
+      $('status').textContent = '压测进行中…' + (st.started_at ? '（开始于 ' + fmtStartedAt(st.started_at) + '）' : '');
       if (!perfPollTimer) {
         perfPollTimer = setInterval(async () => {
           try {

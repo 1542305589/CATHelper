@@ -810,7 +810,7 @@ async function checkPerfStatus() {
       setPerfButton(true);
       $('perfStatus').textContent = perfStopping
         ? '正在停止压测…'
-        : ('压测进行中…' + (st.started_at ? '（开始于 ' + st.started_at + '）' : ''));
+        : ('压测进行中…' + (st.started_at ? '（开始于 ' + timeFmt(st.started_at) + '）' : ''));
       startPerfPolling();
     } else if (perfStopping) {
       finishPerfRunUI(true);

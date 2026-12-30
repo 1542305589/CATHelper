@@ -57,6 +57,56 @@ func TestPerfRunProgressTransitions(t *testing.T) {
 	}
 }
 
+func TestPerfHCCSOnA2IsSkipped(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		protocol.Set(w.Header())
+		if r.URL.Path == "/daemon/perf_info" {
+			_ = json.NewEncoder(w).Encode(perf.NodeInfo{
+				Hostname: "a2-node", Devices: []int{0}, Device: 0, ChipsPerCard: 1,
+			})
+			return
+		}
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	defer ts.Close()
+	u, _ := url.Parse(ts.URL)
+	port, _ := strconv.Atoi(u.Port())
+	d := &Daemon{IP: u.Hostname(), Port: port, matchState: "healthy", healthy: true}
+
+	bizName := "perf-hccs-a2-" + t.Name()
+	c := New(Config{DataDir: t.TempDir(), Port: 1})
+	t.Cleanup(func() {
+		if c.kpi != nil {
+			_ = c.kpi.Close()
+		}
+		perfRunMu.Lock()
+		delete(perfRuns, bizName)
+		perfRunMu.Unlock()
+	})
+	c.biz[bizName] = &Business{Name: bizName, Daemons: []*Daemon{d}}
+
+	rr := serveCenter(c, http.MethodPost, "/center/business/"+bizName+"/perf/run", `{"tests":["hccs_cross"]}`, nil)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("run status = %d body = %s", rr.Code, rr.Body.String())
+	}
+	var round perf.Round
+	if err := json.Unmarshal(rr.Body.Bytes(), &round); err != nil {
+		t.Fatal(err)
+	}
+	if len(round.Nodes) != 1 || len(round.Nodes[0].Tests) != 1 {
+		t.Fatalf("round nodes/tests = %+v", round.Nodes)
+	}
+	if st := round.Nodes[0].Tests[0].Status; st != "skipped" {
+		t.Fatalf("A2 HCCS status = %q, want skipped", st)
+	}
+	perfRunMu.Lock()
+	progress := clonePerfRunState(perfRuns[bizName]).Progress
+	perfRunMu.Unlock()
+	if progress == nil || len(progress.Tests) != 1 || progress.Tests[0].Status != "skipped" {
+		t.Fatalf("progress = %+v", progress)
+	}
+}
+
 func TestPerfRunSchedulesTestsSequentiallyAcrossNodes(t *testing.T) {
 	type eventLog struct {
 		mu     sync.Mutex

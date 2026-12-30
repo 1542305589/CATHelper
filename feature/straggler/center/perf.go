@@ -638,8 +638,8 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 				results[i] = append(results[i], perf.TestResult{
 					ID: "hccs_cross", Name: "HCCS 跨机", Category: "网络类",
 					Component: "HCCS 带宽（跨机）", DataSource: "rtIpc+aclrtMemcpyAsync",
-					Status: "error", Device: -1, PeerDevice: -1,
-					Error: "需要至少两个可用 A3 节点",
+					Status: "skipped", Device: -1, PeerDevice: -1,
+					Error: "需要至少两个可用 A3 节点，跳过 HCCS 跨机",
 				})
 			}
 		}
