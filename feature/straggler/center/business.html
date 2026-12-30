@@ -67,6 +67,38 @@
   .perf-row label { font-size:13px; display:inline-flex; align-items:center; gap:4px; margin-right:12px; }
   .perf-row input[type=number] { width:96px; }
   .perf-report-frame { width:100%; height:70vh; border:1px solid var(--border); border-radius:8px; background:#fff; }
+  .offline-page { display:flex; flex-direction:column; gap:16px; }
+  .offline-tabs { padding:0 14px; }
+  .offline-tabs button { padding:11px 16px; font-size:14px; }
+  .perf-tree, .perf-tree ul { list-style:none; margin:0; padding:0; }
+  .perf-tree ul { margin-left:18px; padding-left:18px; border-left:1px solid var(--border); }
+  .perf-tree li { position:relative; }
+  .perf-tree ul > li::before { content:''; position:absolute; left:-18px; top:19px; width:14px; height:1px; background:var(--border); }
+  .perf-tree li.collapsed > ul { display:none; }
+  .pt-node { display:flex; align-items:center; gap:8px; min-height:34px; padding:4px 6px; border-radius:6px; font-size:13px; }
+  .pt-node:hover { background:#f8fafc; }
+  .pt-toggle { border:none; background:none; padding:0; width:18px; min-width:18px; height:22px; line-height:22px; cursor:pointer; color:var(--muted); font-size:11px; }
+  .pt-toggle:hover { color:var(--primary); border:none; }
+  .pt-title { font-weight:500; white-space:nowrap; }
+  .pt-root-row .pt-title, .pt-branch-row .pt-title { font-weight:600; }
+  .pt-meta, .pt-desc { color:var(--muted); font-size:11px; }
+  .pt-desc { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; min-width:0; }
+  .pt-part { font-size:11px; color:var(--primary); background:#eef2ff; padding:1px 6px; border-radius:4px; white-space:nowrap; }
+  .pt-dot { width:6px; height:6px; border-radius:50%; background:#cbd5e1; flex:0 0 auto; }
+  .pt-leaf .pt-node input[type=checkbox], .pt-branch-row input[type=checkbox], .pt-root-row input[type=checkbox] { width:15px; height:15px; padding:0; margin:0; cursor:pointer; }
+  .pt-progress { display:none; align-items:center; gap:6px; flex:0 0 auto; margin-left:auto; padding-left:8px; }
+  .pt-leaf.pt-running .pt-progress, .pt-leaf.pt-done .pt-progress { display:inline-flex; }
+  .pt-spinner { width:11px; height:11px; border:2px solid #bfdbfe; border-top-color:var(--primary); border-radius:50%; animation:ptSpin .75s linear infinite; flex:0 0 auto; }
+  .pt-progress-track { width:56px; height:5px; background:#dbeafe; border-radius:999px; overflow:hidden; position:relative; }
+  .pt-progress-track > i { position:absolute; top:0; bottom:0; left:-55%; width:55%; background:linear-gradient(90deg, transparent, var(--primary), transparent); animation:ptShimmer 1.15s linear infinite; }
+  .pt-progress-label { font-size:11px; color:var(--primary); min-width:42px; white-space:nowrap; }
+  .pt-leaf.pt-current .pt-node { background:#eff6ff; }
+  .pt-leaf.pt-running .pt-progress-label { animation:ptPulse 1.1s ease-in-out infinite; }
+  .pt-leaf.pt-done .pt-progress-label { color:var(--green); font-weight:600; }
+  .pt-leaf.pt-done .pt-spinner, .pt-leaf.pt-done .pt-progress-track { display:none; }
+  @keyframes ptSpin { to { transform:rotate(360deg); } }
+  @keyframes ptShimmer { 0% { left:-55%; } 100% { left:100%; } }
+  @keyframes ptPulse { 0%,100% { opacity:.55; } 50% { opacity:1; } }
   .health-grid { display:grid; gap:12px; }
   .health-node { border:1px solid var(--border); border-radius:10px; background:#fff; overflow:hidden; }
   .health-node-head { display:flex; align-items:center; gap:10px; padding:12px 14px; background:#f8fafc; border-bottom:1px solid var(--border); flex-wrap:wrap; }
@@ -142,47 +174,70 @@
 
 <div class="single-wrap" id="offlineView" style="display:none;">
   <div class="card">
-    <h2>压测用例集</h2>
-    <div class="body">
-      <div id="perfTests" class="perf-row"></div>
-      <div class="perf-row" style="margin-top:10px">
-        <label>MatMul dtype
-          <select id="perfMatmulDtype">
-            <option value="fp16" selected>FP16</option>
-            <option value="bf16">BF16</option>
-            <option value="fp32">FP32</option>
-          </select>
-        </label>
-        <label>Sin dtype
-          <select id="perfSinDtype">
-            <option value="fp32" selected>FP32</option>
-            <option value="bf16">BF16</option>
-            <option value="fp16">FP16</option>
-          </select>
-        </label>
-      </div>
-      <div class="perf-row" style="margin-top:10px">
-        <button class="primary" id="btnPerfRun" onclick="runPerfTests()">开始压测</button>
-        <button onclick="loadPerfLatest()">加载最近结果</button>
-        <button onclick="loadPerfReport()">刷新报告</button>
-        <span class="muted" id="perfStatus"></span>
+    <div class="tabs offline-tabs" id="offlineTabs">
+      <button id="offlineTabTests" class="active" onclick="setOfflineMode('tests')">压测用例集</button>
+      <button id="offlineTabHistory" onclick="setOfflineMode('history')">历史压测结果</button>
+      <button id="offlineTabReport" onclick="setOfflineMode('report')">压测报告</button>
+    </div>
+  </div>
+  <div id="offlineTestsView" class="offline-page">
+    <div class="card">
+      <h2>压测用例集 <span id="perfTreeCount" class="muted"></span></h2>
+      <div class="body">
+        <div id="perfTests" class="perf-tree"></div>
+        <div class="perf-row" style="margin-top:12px">
+          <label>MatMul dtype
+            <select id="perfMatmulDtype">
+              <option value="fp16" selected>FP16</option>
+              <option value="bf16">BF16</option>
+              <option value="fp32">FP32</option>
+            </select>
+          </label>
+          <label>Sin dtype
+            <select id="perfSinDtype">
+              <option value="fp32" selected>FP32</option>
+              <option value="bf16">BF16</option>
+              <option value="fp16">FP16</option>
+            </select>
+          </label>
+        </div>
+        <div class="perf-row" style="margin-top:10px">
+          <button class="primary" id="btnPerfRun" onclick="runPerfTests()">开始压测</button>
+          <span class="muted" id="perfStatus"></span>
+        </div>
       </div>
     </div>
   </div>
-  <div class="card">
-    <h2>压测报告</h2>
-    <div class="body">
-      <iframe id="perfReportFrame" class="perf-report-frame" src="about:blank"></iframe>
+  <div id="offlineHistoryView" class="offline-page" style="display:none;">
+    <div class="card">
+      <h2>历史压测结果 <span id="perfHistoryCount" class="muted"></span></h2>
+      <div class="body">
+        <div class="perf-row" style="margin-bottom:10px; align-items:center;">
+          <button onclick="loadPerfHistory()">刷新历史</button>
+          <button onclick="viewSelectedPerfReport()">查看压测报告</button>
+          <span class="muted" id="perfSelectedHint"></span>
+        </div>
+        <div style="overflow:auto; max-height:60vh;">
+          <table>
+            <thead><tr><th>#</th><th>压测时间</th><th>结果 ID</th></tr></thead>
+            <tbody id="perfHistoryBody"></tbody>
+          </table>
+          <div id="perfHistoryEmpty" class="empty">暂无历史结果</div>
+        </div>
+      </div>
     </div>
   </div>
-  <div class="card">
-    <h2>历史压测结果 <span id="perfHistoryCount" class="muted"></span></h2>
-    <div class="body" style="overflow:auto; max-height:36vh;">
-      <table>
-        <thead><tr><th>#</th><th>压测时间</th><th>结果 ID</th></tr></thead>
-        <tbody id="perfHistoryBody"></tbody>
-      </table>
-      <div id="perfHistoryEmpty" class="empty">暂无历史结果</div>
+  <div id="offlineReportView" class="offline-page" style="display:none;">
+    <div class="card">
+      <h2>压测报告 <span id="perfReportTitle" class="muted"></span></h2>
+      <div class="body">
+        <div class="perf-row" style="margin-bottom:10px; align-items:center;">
+          <button onclick="loadPerfReport()">刷新报告</button>
+          <button onclick="setOfflineMode('history')">选择历史结果</button>
+          <span class="muted" id="perfReportHint"></span>
+        </div>
+        <iframe id="perfReportFrame" class="perf-report-frame" src="about:blank"></iframe>
+      </div>
     </div>
   </div>
 </div>
@@ -390,6 +445,7 @@ const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(
 const escJS = s => String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\r/g, '\\r').replace(/\n/g, '\\n');
 
 let topMode = 'online';
+let offlineMode = 'tests';
 const TOP_MODES = ['health', 'offline', 'online'];
 function normalizeTopMode(mode) {
   mode = String(mode || '').replace(/^#/, '').toLowerCase();
@@ -408,8 +464,24 @@ function applyTopMode(mode) {
     loadHealth(false);
   }
   if (mode === 'offline') {
+    setOfflineMode(offlineMode);
     checkPerfStatus();
     loadPerfLatest();
+  }
+}
+function setOfflineMode(mode) {
+  mode = ['tests', 'history', 'report'].includes(mode) ? mode : 'tests';
+  offlineMode = mode;
+  $('offlineTabTests').classList.toggle('active', mode === 'tests');
+  $('offlineTabHistory').classList.toggle('active', mode === 'history');
+  $('offlineTabReport').classList.toggle('active', mode === 'report');
+  $('offlineTestsView').style.display = mode === 'tests' ? '' : 'none';
+  $('offlineHistoryView').style.display = mode === 'history' ? '' : 'none';
+  $('offlineReportView').style.display = mode === 'report' ? '' : 'none';
+  if (mode === 'history') loadPerfHistory();
+  if (mode === 'report') {
+    if (perfSelectedId) loadPerfReport();
+    else loadPerfLatest();
   }
 }
 function setTopMode(mode) {
@@ -523,12 +595,150 @@ const PERF_CATALOG = [
   ['d2d_cross','D2D 跨 Device','IO类','HCCS 带宽（机内）','aclrtMemcpyAsync','Device HBM → 跨 Device HBM（peer access + event）'],
 ];
 function initPerfCatalog() {
-  $('perfTests').innerHTML = PERF_CATALOG.map(t =>
-    `<label title="${t[5]}"><input type="checkbox" class="perfTestCb" value="${t[0]}" checked>${t[1]}（${t[2]}·${t[3]}）</label>`
-  ).join('');
+  const groups = [];
+  const groupIdx = new Map();
+  PERF_CATALOG.forEach(t => {
+    const cat = t[2];
+    if (!groupIdx.has(cat)) {
+      groupIdx.set(cat, groups.length);
+      groups.push({cat, items: []});
+    }
+    groups[groupIdx.get(cat)].items.push(t);
+  });
+  const branches = groups.map(g => {
+    const leaves = g.items.map(t => `<li class="pt-leaf" data-test-id="${esc(t[0])}">
+      <div class="pt-node">
+        <span class="pt-dot"></span>
+        <input type="checkbox" class="perfTestCb" data-cat="${esc(t[2])}" value="${esc(t[0])}" checked onchange="syncPerfTreeSelection()">
+        <span class="pt-title">${esc(t[1])}</span>
+        <span class="pt-part">${esc(t[3])}</span>
+        <span class="pt-desc" title="${esc(t[5])}">${esc(t[5])}</span>
+        <span class="pt-progress"><span class="pt-spinner"></span><span class="pt-progress-track"><i></i></span><span class="pt-progress-label"></span></span>
+      </div>
+    </li>`).join('');
+    return `<li class="pt-branch" data-category="${esc(g.cat)}">
+      <div class="pt-node pt-branch-row">
+        <button type="button" class="pt-toggle" onclick="togglePerfTree(this)">▾</button>
+        <input type="checkbox" class="pt-cat-cb" data-cat="${esc(g.cat)}" checked onchange="togglePerfCategory(this)">
+        <span class="pt-title">${esc(g.cat)}</span>
+        <span class="pt-meta">${g.items.length} 项</span>
+      </div>
+      <ul>${leaves}</ul>
+    </li>`;
+  }).join('');
+  $('perfTests').innerHTML = `<ul class="perf-tree">
+    <li class="pt-root">
+      <div class="pt-node pt-root-row">
+        <button type="button" class="pt-toggle" onclick="togglePerfTree(this)">▾</button>
+        <input type="checkbox" id="perfSelectAll" checked onchange="togglePerfAll(this)">
+        <span class="pt-title">压测用例集</span>
+        <span class="pt-meta">选择需要执行的压测用例</span>
+      </div>
+      <ul>${branches}</ul>
+    </li>
+  </ul>`;
+  syncPerfTreeSelection();
+}
+function togglePerfTree(btn) {
+  const li = btn.closest('li');
+  if (!li) return;
+  li.classList.toggle('collapsed');
+  btn.textContent = li.classList.contains('collapsed') ? '▸' : '▾';
 }
 function selectedPerfTests() {
   return [...document.querySelectorAll('.perfTestCb:checked')].map(x => x.value);
+}
+function syncPerfTreeSelection() {
+  const leaves = [...document.querySelectorAll('.perfTestCb')];
+  const selectedCount = leaves.filter(x => x.checked).length;
+  const rootCb = $('perfSelectAll');
+  if (rootCb) {
+    rootCb.checked = selectedCount > 0 && selectedCount === leaves.length;
+    rootCb.indeterminate = selectedCount > 0 && selectedCount < leaves.length;
+  }
+  document.querySelectorAll('.pt-cat-cb').forEach(cb => {
+    const items = leaves.filter(x => x.dataset.cat === cb.dataset.cat);
+    const n = items.filter(x => x.checked).length;
+    cb.checked = n > 0 && n === items.length;
+    cb.indeterminate = n > 0 && n < items.length;
+  });
+  $('perfTreeCount').textContent = leaves.length ? `（已选 ${selectedCount} / ${leaves.length}）` : '';
+}
+function togglePerfAll(cb) {
+  document.querySelectorAll('.perfTestCb').forEach(x => { x.checked = cb.checked; });
+  syncPerfTreeSelection();
+}
+function togglePerfCategory(cb) {
+  const cat = cb.dataset.cat;
+  document.querySelectorAll('.perfTestCb').forEach(x => {
+    if (x.dataset.cat === cat) x.checked = cb.checked;
+  });
+  syncPerfTreeSelection();
+}
+let perfProgressTimer = null;
+let perfProgressIds = [];
+let perfProgressIndex = 0;
+function perfLeafEl(id) {
+  return [...document.querySelectorAll('.pt-leaf')].find(li => li.dataset.testId === id) || null;
+}
+function setPerfLeafCurrent() {
+  perfProgressIds.forEach((id, idx) => {
+    const li = perfLeafEl(id);
+    if (!li) return;
+    li.classList.toggle('pt-current', idx === perfProgressIndex);
+    const lbl = li.querySelector('.pt-progress-label');
+    if (lbl) lbl.textContent = idx === perfProgressIndex ? '压测中…' : '排队中';
+  });
+}
+function startPerfTreeProgress(tests) {
+  if (perfProgressTimer) {
+    clearInterval(perfProgressTimer);
+    perfProgressTimer = null;
+  }
+  document.querySelectorAll('.pt-leaf').forEach(li => {
+    li.classList.remove('pt-running', 'pt-current', 'pt-done');
+    const lbl = li.querySelector('.pt-progress-label');
+    if (lbl) lbl.textContent = '';
+  });
+  const wanted = new Set(tests && tests.length ? tests : PERF_CATALOG.map(t => t[0]));
+  perfProgressIds = PERF_CATALOG.filter(t => wanted.has(t[0])).map(t => t[0]);
+  if (!perfProgressIds.length) return;
+  perfProgressIds.forEach(id => {
+    const li = perfLeafEl(id);
+    if (li) li.classList.add('pt-running');
+  });
+  perfProgressIndex = 0;
+  setPerfLeafCurrent();
+  perfProgressTimer = setInterval(() => {
+    if (!perfProgressIds.length) return;
+    perfProgressIndex = (perfProgressIndex + 1) % perfProgressIds.length;
+    setPerfLeafCurrent();
+  }, 1200);
+}
+function finishPerfTreeProgress(success) {
+  if (perfProgressTimer) {
+    clearInterval(perfProgressTimer);
+    perfProgressTimer = null;
+  }
+  const ids = perfProgressIds.slice();
+  perfProgressIds = [];
+  document.querySelectorAll('.pt-leaf').forEach(li => {
+    li.classList.remove('pt-running', 'pt-current', 'pt-done');
+    const lbl = li.querySelector('.pt-progress-label');
+    if (lbl) lbl.textContent = '';
+  });
+  if (success) {
+    ids.forEach(id => {
+      const li = perfLeafEl(id);
+      if (!li) return;
+      li.classList.add('pt-done');
+      const lbl = li.querySelector('.pt-progress-label');
+      if (lbl) lbl.textContent = '✓ 完成';
+    });
+  }
+}
+function hasPerfTreeProgress() {
+  return !!document.querySelector('.pt-leaf.pt-running');
 }
 let perfPollTimer = null;
 let perfStopping = false;
@@ -561,6 +771,7 @@ function finishPerfRunUI(stopped) {
   perfStopping = false;
   setPerfButton(false);
   $('perfStatus').textContent = '';
+  finishPerfTreeProgress(!stopped);
   if (stopped) {
     toast('压测已停止', true);
   } else {
@@ -595,12 +806,14 @@ async function checkPerfStatus() {
       $('perfStatus').textContent = perfStopping
         ? '正在停止压测…'
         : ('压测进行中…' + (st.started_at ? '（开始于 ' + st.started_at + '）' : ''));
+      if (!hasPerfTreeProgress()) startPerfTreeProgress(selectedPerfTests());
       startPerfPolling();
     } else if (perfStopping) {
       finishPerfRunUI(true);
     } else {
       stopPerfPolling();
       setPerfButton(false);
+      if (hasPerfTreeProgress()) finishPerfTreeProgress(false);
       if ($('perfStatus').textContent.startsWith('压测进行中') || $('perfStatus').textContent.startsWith('正在停止')) {
         $('perfStatus').textContent = '';
       }
@@ -637,7 +850,9 @@ async function runPerfTests() {
   setPerfButton(true);
   $('perfStatus').textContent = '压测中（多节点采集/计算可能需要几十秒）…';
   startPerfPolling();
+  startPerfTreeProgress(tests);
   let alreadyRunning = false;
+  let runOk = false;
   try {
     const body = {
       tests,
@@ -660,6 +875,7 @@ async function runPerfTests() {
     }
     const round = await resp.json();
     if (perfStopping) return;
+    runOk = true;
     renderPerfRound(round);
     await loadPerfHistory();
     toast('压测完成: ' + round.id, true);
@@ -671,6 +887,7 @@ async function runPerfTests() {
       stopPerfPolling();
       setPerfButton(false);
       $('perfStatus').textContent = '';
+      finishPerfTreeProgress(runOk);
     }
   }
 }
@@ -679,6 +896,12 @@ let perfSelectedId = null;
 function fmtPerfID(id) {
   const m = String(id || '').match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
   return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : id;
+}
+function updatePerfSelectionLabels() {
+  const label = perfSelectedId ? fmtPerfID(perfSelectedId) : '';
+  if ($('perfSelectedHint')) $('perfSelectedHint').textContent = label ? '已选择：' + label : '请选择一条历史压测结果';
+  if ($('perfReportTitle')) $('perfReportTitle').textContent = label ? '（' + label + '）' : '';
+  if ($('perfReportHint')) $('perfReportHint').textContent = label ? '当前报告：' + label : '';
 }
 function renderPerfHistory(ids) {
   perfHistoryIds = ids || [];
@@ -689,6 +912,7 @@ function renderPerfHistory(ids) {
     <td>${esc(fmtPerfID(id))}</td>
     <td>${esc(id)}</td>
   </tr>`).join('');
+  updatePerfSelectionLabels();
 }
 function selectPerfHistory(id) {
   perfSelectedId = id;
@@ -696,6 +920,12 @@ function selectPerfHistory(id) {
     tr.classList.toggle('selected', tr.getAttribute('data-id') === id);
   });
   $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(id)}&t=${Date.now()}`;
+  updatePerfSelectionLabels();
+}
+function viewSelectedPerfReport() {
+  if (!perfSelectedId) { toast('请先选择一条历史压测结果', false); return; }
+  setOfflineMode('report');
+  loadPerfReport();
 }
 async function loadPerfHistory() {
   try {
@@ -719,6 +949,7 @@ function renderPerfRound(round) {
   if (round && round.id) {
     perfSelectedId = round.id;
     $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(round.id)}&t=${Date.now()}`;
+    updatePerfSelectionLabels();
   }
 }
 async function loadPerfLatest() {
@@ -735,6 +966,7 @@ function loadPerfReport() {
   } else {
     $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?t=${Date.now()}`;
   }
+  updatePerfSelectionLabels();
 }
 
 function stateLabel(s) {
