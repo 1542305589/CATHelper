@@ -87,14 +87,22 @@
   .pt-dot { width:6px; height:6px; border-radius:50%; background:#cbd5e1; flex:0 0 auto; }
   .pt-leaf .pt-node input[type=checkbox], .pt-branch-row input[type=checkbox], .pt-root-row input[type=checkbox] { width:15px; height:15px; padding:0; margin:0; cursor:pointer; }
   .pt-progress { display:none; align-items:center; gap:6px; flex:0 0 auto; margin-left:auto; padding-left:8px; }
-  .pt-leaf.pt-running .pt-progress, .pt-leaf.pt-done .pt-progress { display:inline-flex; }
+  .pt-leaf.pt-pending .pt-progress, .pt-leaf.pt-running .pt-progress, .pt-leaf.pt-done .pt-progress, .pt-leaf.pt-skipped .pt-progress, .pt-leaf.pt-error .pt-progress { display:inline-flex; }
   .pt-spinner { width:11px; height:11px; border:2px solid #bfdbfe; border-top-color:var(--primary); border-radius:50%; animation:ptSpin .75s linear infinite; flex:0 0 auto; }
   .pt-progress-track { width:56px; height:5px; background:#dbeafe; border-radius:999px; overflow:hidden; position:relative; }
   .pt-progress-track > i { position:absolute; top:0; bottom:0; left:-55%; width:55%; background:linear-gradient(90deg, transparent, var(--primary), transparent); animation:ptShimmer 1.15s linear infinite; }
-  .pt-progress-label { font-size:11px; color:var(--primary); min-width:52px; white-space:nowrap; }
+  .pt-progress-label { font-size:11px; color:var(--primary); min-width:78px; white-space:nowrap; text-align:right; }
   .pt-leaf.pt-running .pt-progress-label { animation:ptPulse 1.1s ease-in-out infinite; }
+  .pt-leaf.pt-pending .pt-progress-label { color:var(--muted); animation:none; }
   .pt-leaf.pt-done .pt-progress-label { color:var(--green); font-weight:600; }
-  .pt-leaf.pt-done .pt-spinner, .pt-leaf.pt-done .pt-progress-track { display:none; }
+  .pt-leaf.pt-skipped .pt-progress-label { color:var(--amber); font-weight:600; animation:none; }
+  .pt-leaf.pt-error .pt-progress-label { color:var(--red); font-weight:600; animation:none; }
+  .pt-leaf.pt-skipped .pt-node { background:#fffbeb; }
+  .pt-leaf.pt-error .pt-node { background:#fef2f2; }
+  .pt-leaf.pt-pending .pt-spinner, .pt-leaf.pt-pending .pt-progress-track,
+  .pt-leaf.pt-done .pt-spinner, .pt-leaf.pt-done .pt-progress-track,
+  .pt-leaf.pt-skipped .pt-spinner, .pt-leaf.pt-skipped .pt-progress-track,
+  .pt-leaf.pt-error .pt-spinner, .pt-leaf.pt-error .pt-progress-track { display:none; }
   @keyframes ptSpin { to { transform:rotate(360deg); } }
   @keyframes ptShimmer { 0% { left:-55%; } 100% { left:100%; } }
   @keyframes ptPulse { 0%,100% { opacity:.55; } 50% { opacity:1; } }
@@ -674,47 +682,66 @@ function togglePerfCategory(cb) {
   });
   syncPerfTreeSelection();
 }
-let perfProgressIds = [];
+const PERF_PROGRESS_CLASSES = ['pt-pending', 'pt-running', 'pt-done', 'pt-skipped', 'pt-error'];
+const PERF_NODE_STATUS_LABEL = {pending:'待执行', running:'执行中', done:'完成', skipped:'跳过', error:'失败'};
 function perfLeafEl(id) {
   return [...document.querySelectorAll('.pt-leaf')].find(li => li.dataset.testId === id) || null;
 }
-function startPerfTreeProgress(tests) {
+function clearPerfTreeProgress() {
   document.querySelectorAll('.pt-leaf').forEach(li => {
-    li.classList.remove('pt-running', 'pt-done');
+    li.classList.remove(...PERF_PROGRESS_CLASSES);
     const lbl = li.querySelector('.pt-progress-label');
     if (lbl) lbl.textContent = '';
+    const prog = li.querySelector('.pt-progress');
+    if (prog) prog.removeAttribute('title');
   });
-  const wanted = new Set(tests && tests.length ? tests : PERF_CATALOG.map(t => t[0]));
-  perfProgressIds = PERF_CATALOG.filter(t => wanted.has(t[0])).map(t => t[0]);
-  if (!perfProgressIds.length) return;
-  perfProgressIds.forEach(id => {
-    const li = perfLeafEl(id);
+}
+function renderPerfTreeProgress(progress) {
+  if (!progress || !Array.isArray(progress.tests)) return;
+  clearPerfTreeProgress();
+  progress.tests.forEach(t => {
+    const li = perfLeafEl(t.id);
     if (!li) return;
-    li.classList.add('pt-running');
+    const status = t.status || 'pending';
+    li.classList.add('pt-' + status);
     const lbl = li.querySelector('.pt-progress-label');
-    if (lbl) lbl.textContent = '压测中…';
+    const nodes = Array.isArray(t.nodes) ? t.nodes : [];
+    let text = '';
+    if (status === 'pending') {
+      text = '待执行';
+    } else if (status === 'running') {
+      if (nodes.length) {
+        const finished = nodes.filter(n => n.status === 'done' || n.status === 'skipped' || n.status === 'error').length;
+        text = `执行中 ${finished}/${nodes.length}`;
+      } else {
+        text = '执行中…';
+      }
+    } else if (status === 'done') {
+      text = '✓ 完成';
+    } else if (status === 'skipped') {
+      text = '已跳过';
+    } else if (status === 'error') {
+      text = '失败';
+    } else {
+      text = status;
+    }
+    if (lbl) lbl.textContent = text;
+    const prog = li.querySelector('.pt-progress');
+    if (prog) {
+      prog.title = nodes.map(n => `${n.node}: ${PERF_NODE_STATUS_LABEL[n.status] || n.status}${n.error ? '（' + n.error + '）' : ''}`).join('\n');
+    }
   });
 }
-function finishPerfTreeProgress(success) {
-  const ids = perfProgressIds.slice();
-  perfProgressIds = [];
-  document.querySelectorAll('.pt-leaf').forEach(li => {
-    li.classList.remove('pt-running', 'pt-done');
-    const lbl = li.querySelector('.pt-progress-label');
-    if (lbl) lbl.textContent = '';
-  });
-  if (success) {
-    ids.forEach(id => {
-      const li = perfLeafEl(id);
-      if (!li) return;
-      li.classList.add('pt-done');
-      const lbl = li.querySelector('.pt-progress-label');
-      if (lbl) lbl.textContent = '✓ 完成';
-    });
+async function refreshPerfProgressOnly() {
+  try {
+    const r = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/status`);
+    if (!r.ok) return null;
+    const st = await r.json();
+    if (st.progress) renderPerfTreeProgress(st.progress);
+    return st;
+  } catch (e) {
+    return null;
   }
-}
-function hasPerfTreeProgress() {
-  return !!document.querySelector('.pt-leaf.pt-running');
 }
 let perfPollTimer = null;
 let perfStopping = false;
@@ -747,10 +774,11 @@ function finishPerfRunUI(stopped) {
   perfStopping = false;
   setPerfButton(false);
   $('perfStatus').textContent = '';
-  finishPerfTreeProgress(!stopped);
   if (stopped) {
+    clearPerfTreeProgress();
     toast('压测已停止', true);
   } else {
+    refreshPerfProgressOnly();
     loadPerfLatest();
     toast('压测完成', true);
   }
@@ -762,6 +790,7 @@ function startPerfPolling() {
       const r = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/status`);
       if (!r.ok) return;
       const st = await r.json();
+      if (st.progress) renderPerfTreeProgress(st.progress);
       if (!st.running) {
         if (perfStopping) {
           finishPerfRunUI(true);
@@ -777,19 +806,18 @@ async function checkPerfStatus() {
     const resp = await fetch(`/center/business/${encodeURIComponent(BIZ)}/perf/status`);
     if (!resp.ok) return;
     const st = await resp.json();
+    if (st.progress) renderPerfTreeProgress(st.progress);
     if (st.running) {
       setPerfButton(true);
       $('perfStatus').textContent = perfStopping
         ? '正在停止压测…'
         : ('压测进行中…' + (st.started_at ? '（开始于 ' + st.started_at + '）' : ''));
-      if (!hasPerfTreeProgress()) startPerfTreeProgress(selectedPerfTests());
       startPerfPolling();
     } else if (perfStopping) {
       finishPerfRunUI(true);
     } else {
       stopPerfPolling();
       setPerfButton(false);
-      if (hasPerfTreeProgress()) finishPerfTreeProgress(false);
       if ($('perfStatus').textContent.startsWith('压测进行中') || $('perfStatus').textContent.startsWith('正在停止')) {
         $('perfStatus').textContent = '';
       }
@@ -825,8 +853,8 @@ async function runPerfTests() {
   perfRunRequestActive = true;
   setPerfButton(true);
   $('perfStatus').textContent = '压测中（多节点采集/计算可能需要几十秒）…';
+  clearPerfTreeProgress();
   startPerfPolling();
-  startPerfTreeProgress(tests);
   let alreadyRunning = false;
   let runOk = false;
   try {
@@ -863,7 +891,8 @@ async function runPerfTests() {
       stopPerfPolling();
       setPerfButton(false);
       $('perfStatus').textContent = '';
-      finishPerfTreeProgress(runOk);
+      if (runOk) refreshPerfProgressOnly();
+      else clearPerfTreeProgress();
     }
   }
 }

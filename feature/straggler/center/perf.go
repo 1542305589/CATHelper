@@ -31,6 +31,7 @@ type perfRunState struct {
 	FinishedAt time.Time          `json:"finished_at,omitempty"`
 	Tests      []string           `json:"tests,omitempty"`
 	Stopped    bool               `json:"stopped,omitempty"`
+	Progress   *perfRunProgress   `json:"progress,omitempty"`
 	cancel     context.CancelFunc `json:"-"`
 }
 
@@ -266,9 +267,21 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "perf test already running", http.StatusConflict)
 		return
 	}
+	nodeAddrs := make([]string, len(daemons))
+	for i, d := range daemons {
+		nodeAddrs[i] = d.Addr()
+	}
+	progress := newPerfRunProgress(valid, nodeAddrs)
 	runID := time.Now().Format("20060102-150405.000")
-	perfRuns[name] = &perfRunState{Running: true, RunID: runID, StartedAt: time.Now(), Tests: valid, cancel: cancel}
+	perfRuns[name] = &perfRunState{Running: true, RunID: runID, StartedAt: time.Now(), Tests: valid, Progress: progress, cancel: cancel}
 	perfRunMu.Unlock()
+	setProgress := func(fn func(*perfRunProgress)) {
+		perfRunMu.Lock()
+		if st := perfRuns[name]; st != nil && st.RunID == runID && st.Progress != nil {
+			fn(st.Progress)
+		}
+		perfRunMu.Unlock()
+	}
 	defer func() {
 		perfRunMu.Lock()
 		if st := perfRuns[name]; st != nil && st.RunID == runID {
@@ -351,7 +364,7 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	runBatch := func(tests []string) [][]perf.TestResult {
+	runBatch := func(tests []string, onNodeDone func(i int, nodeResults []perf.TestResult)) [][]perf.TestResult {
 		batch := make([][]perf.TestResult, len(daemons))
 		var wg sync.WaitGroup
 		for i, d := range daemons {
@@ -370,6 +383,11 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 				if len(nodeTests) == 0 {
 					for _, tid := range tests {
 						batch[i] = append(batch[i], makeSkippedResult(tid, skipReasons[tid]))
+					}
+					if onNodeDone != nil {
+						done := make([]perf.TestResult, len(batch[i]))
+						copy(done, batch[i])
+						onNodeDone(i, done)
 					}
 					return
 				}
@@ -399,6 +417,11 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 						batch[i] = append(batch[i], makeSkippedResult(tid, reason))
 					}
 				}
+				if onNodeDone != nil {
+					done := make([]perf.TestResult, len(batch[i]))
+					copy(done, batch[i])
+					onNodeDone(i, done)
+				}
 			}(i, d)
 		}
 		wg.Wait()
@@ -411,22 +434,52 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// All per-node tests run once through the operator/runtime methods.
-	if len(computeTests) > 0 {
-		appendBatch(runBatch(computeTests))
-	}
-	if ctx.Err() != nil {
-		writePerfCanceled(w, ctx)
-		return
+	// Per-node tests run one test at a time across all nodes. The center waits
+	// for every node to finish the current test before starting the next one,
+	// which gives real synchronized progress and keeps nodes on the same step.
+	for _, tid := range computeTests {
+		if ctx.Err() != nil {
+			writePerfCanceled(w, ctx)
+			return
+		}
+		testID := tid
+		setProgress(func(p *perfRunProgress) { p.startTest(testID) })
+		for i, d := range daemons {
+			if skip, reason := healthSkip(i, testID); skip {
+				node := d.Addr()
+				reasonCopy := reason
+				setProgress(func(p *perfRunProgress) { p.markNode(testID, node, "skipped", reasonCopy) })
+			}
+		}
+		batch := runBatch([]string{testID}, func(i int, nodeResults []perf.TestResult) {
+			node := daemons[i].Addr()
+			setProgress(func(p *perfRunProgress) { p.finishNode(testID, node, nodeResults) })
+		})
+		appendBatch(batch)
+		setProgress(func(p *perfRunProgress) { p.finishTest(testID) })
+		if ctx.Err() != nil {
+			writePerfCanceled(w, ctx)
+			return
+		}
 	}
 
 	// Cross-node HCCS (A3 super pod): center dispatches rank0/rank1 to both daemons.
+	hccsBefore := make([]int, len(daemons))
+	if wantHCCS {
+		setProgress(func(p *perfRunProgress) { p.startTest("hccs_cross") })
+		for i := range daemons {
+			hccsBefore[i] = len(results[i])
+		}
+	}
 	if wantHCCS {
 		hccsSkip := map[int]string{}
 		serverIdx, clientIdx := -1, -1
 		for i, pi := range infos {
 			if skip, reason := healthSkip(i, "hccs_cross"); skip {
 				hccsSkip[i] = reason
+				node := daemons[i].Addr()
+				reasonCopy := reason
+				setProgress(func(p *perfRunProgress) { p.markNode("hccs_cross", node, "skipped", reasonCopy) })
 				continue
 			}
 			if pi.err != nil || !isA3Node(pi.info) {
@@ -591,11 +644,28 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if wantHCCS {
+		for i, d := range daemons {
+			nodeResults := append([]perf.TestResult(nil), results[i][hccsBefore[i]:]...)
+			node := d.Addr()
+			setProgress(func(p *perfRunProgress) { p.finishNode("hccs_cross", node, nodeResults) })
+		}
+		setProgress(func(p *perfRunProgress) { p.finishTest("hccs_cross") })
+	}
 	if ctx.Err() != nil {
 		writePerfCanceled(w, ctx)
 		return
 	}
 
+	if runRoce {
+		setProgress(func(p *perfRunProgress) { p.startTest("roce") })
+	}
+	roceBefore := make([]int, len(daemons))
+	if runRoce {
+		for i := range daemons {
+			roceBefore[i] = len(results[i])
+		}
+	}
 	if runRoce {
 		// Choose two distinct healthy nodes with hccn_tool + RoCE IPs.
 		roceSkip := map[int]string{}
@@ -603,6 +673,9 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 		for i, pi := range infos {
 			if skip, reason := healthSkip(i, "roce"); skip {
 				roceSkip[i] = reason
+				node := daemons[i].Addr()
+				reasonCopy := reason
+				setProgress(func(p *perfRunProgress) { p.markNode("roce", node, "skipped", reasonCopy) })
 				continue
 			}
 			if pi.err != nil || !pi.info.Tools["hccn_tool"] || len(roceDevices(pi.info)) == 0 {
@@ -752,6 +825,14 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 		}
+	}
+	if runRoce {
+		for i, d := range daemons {
+			nodeResults := append([]perf.TestResult(nil), results[i][roceBefore[i]:]...)
+			node := d.Addr()
+			setProgress(func(p *perfRunProgress) { p.finishNode("roce", node, nodeResults) })
+		}
+		setProgress(func(p *perfRunProgress) { p.finishTest("roce") })
 	}
 
 	// A stopped/canceled run must not produce or overwrite a report.
@@ -928,7 +1009,7 @@ func (c *Center) handlePerfStatus(w http.ResponseWriter, r *http.Request) {
 	perfRunMu.Lock()
 	var st perfRunState
 	if cur := perfRuns[name]; cur != nil {
-		st = *cur
+		st = clonePerfRunState(cur)
 	}
 	perfRunMu.Unlock()
 	writeJSON(w, st)
