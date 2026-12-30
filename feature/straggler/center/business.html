@@ -85,7 +85,6 @@
   .health-missing { margin:0 14px 12px; padding:8px 10px; border-radius:8px; background:#fff7ed; color:#9a3412; font-size:12px; }
   .health-error { margin:0 14px 12px; padding:8px 10px; border-radius:8px; background:#fef2f2; color:#991b1b; font-size:12px; white-space:pre-wrap; }
   .health-source { font-size:11px; padding:1px 7px; border-radius:999px; background:#eef2ff; color:var(--primary); }
-  .tag { display:inline-block; padding:1px 7px; border-radius:999px; background:#eef2ff; color:var(--primary); font-size:11px; margin-left:4px; }
   .badge.grade-excellent { background:var(--green); }
   .badge.grade-good { background:var(--primary); }
   .badge.grade-warning { background:var(--amber); }
@@ -451,7 +450,6 @@ function renderHealth(nodes) {
     const source = h.source === 'snapshot' ? 'CATMonitor 快照' : (h.source === 'binary' ? 'catmonitor 二进制' : '');
     const rawTs = h.timestamp && !String(h.timestamp).startsWith('0001-') ? timeFmt(h.timestamp) : '—';
     const age = h.age_sec != null && h.age_sec > 0 ? `（${h.age_sec}s 前）` : '';
-    const containers = (n.containers || []).map(c => `<span class="tag">${esc(c)}</span>`).join('');
     const comps = h.components || {};
     const keys = [
       ...HEALTH_COMPONENT_ORDER.filter(k => comps[k]),
@@ -491,7 +489,6 @@ function renderHealth(nodes) {
         <span class="health-score">${scoreText}<small>/ 100</small></span>
       </div>
       <div class="health-meta">
-        ${containers ? `<span>容器：${containers}</span>` : ''}
         <span>服务器类型：${esc(h.server_type || '—')}</span>
         <span>数据来源：${esc(source || '—')}</span>
         <span>快照时间：${esc(rawTs)}${age ? ' ' + esc(age) : ''}</span>
