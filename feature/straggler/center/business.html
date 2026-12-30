@@ -91,8 +91,7 @@
   .pt-spinner { width:11px; height:11px; border:2px solid #bfdbfe; border-top-color:var(--primary); border-radius:50%; animation:ptSpin .75s linear infinite; flex:0 0 auto; }
   .pt-progress-track { width:56px; height:5px; background:#dbeafe; border-radius:999px; overflow:hidden; position:relative; }
   .pt-progress-track > i { position:absolute; top:0; bottom:0; left:-55%; width:55%; background:linear-gradient(90deg, transparent, var(--primary), transparent); animation:ptShimmer 1.15s linear infinite; }
-  .pt-progress-label { font-size:11px; color:var(--primary); min-width:42px; white-space:nowrap; }
-  .pt-leaf.pt-current .pt-node { background:#eff6ff; }
+  .pt-progress-label { font-size:11px; color:var(--primary); min-width:52px; white-space:nowrap; }
   .pt-leaf.pt-running .pt-progress-label { animation:ptPulse 1.1s ease-in-out infinite; }
   .pt-leaf.pt-done .pt-progress-label { color:var(--green); font-weight:600; }
   .pt-leaf.pt-done .pt-spinner, .pt-leaf.pt-done .pt-progress-track { display:none; }
@@ -675,28 +674,13 @@ function togglePerfCategory(cb) {
   });
   syncPerfTreeSelection();
 }
-let perfProgressTimer = null;
 let perfProgressIds = [];
-let perfProgressIndex = 0;
 function perfLeafEl(id) {
   return [...document.querySelectorAll('.pt-leaf')].find(li => li.dataset.testId === id) || null;
 }
-function setPerfLeafCurrent() {
-  perfProgressIds.forEach((id, idx) => {
-    const li = perfLeafEl(id);
-    if (!li) return;
-    li.classList.toggle('pt-current', idx === perfProgressIndex);
-    const lbl = li.querySelector('.pt-progress-label');
-    if (lbl) lbl.textContent = idx === perfProgressIndex ? '压测中…' : '排队中';
-  });
-}
 function startPerfTreeProgress(tests) {
-  if (perfProgressTimer) {
-    clearInterval(perfProgressTimer);
-    perfProgressTimer = null;
-  }
   document.querySelectorAll('.pt-leaf').forEach(li => {
-    li.classList.remove('pt-running', 'pt-current', 'pt-done');
+    li.classList.remove('pt-running', 'pt-done');
     const lbl = li.querySelector('.pt-progress-label');
     if (lbl) lbl.textContent = '';
   });
@@ -705,25 +689,17 @@ function startPerfTreeProgress(tests) {
   if (!perfProgressIds.length) return;
   perfProgressIds.forEach(id => {
     const li = perfLeafEl(id);
-    if (li) li.classList.add('pt-running');
+    if (!li) return;
+    li.classList.add('pt-running');
+    const lbl = li.querySelector('.pt-progress-label');
+    if (lbl) lbl.textContent = '压测中…';
   });
-  perfProgressIndex = 0;
-  setPerfLeafCurrent();
-  perfProgressTimer = setInterval(() => {
-    if (!perfProgressIds.length) return;
-    perfProgressIndex = (perfProgressIndex + 1) % perfProgressIds.length;
-    setPerfLeafCurrent();
-  }, 1200);
 }
 function finishPerfTreeProgress(success) {
-  if (perfProgressTimer) {
-    clearInterval(perfProgressTimer);
-    perfProgressTimer = null;
-  }
   const ids = perfProgressIds.slice();
   perfProgressIds = [];
   document.querySelectorAll('.pt-leaf').forEach(li => {
-    li.classList.remove('pt-running', 'pt-current', 'pt-done');
+    li.classList.remove('pt-running', 'pt-done');
     const lbl = li.querySelector('.pt-progress-label');
     if (lbl) lbl.textContent = '';
   });
