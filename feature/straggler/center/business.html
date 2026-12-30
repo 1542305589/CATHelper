@@ -449,7 +449,6 @@ function renderHealth(nodes) {
     const scoreText = available ? esc(String(h.score)) : '—';
     const source = h.source === 'snapshot' ? 'CATMonitor 快照' : (h.source === 'binary' ? 'catmonitor 二进制' : '');
     const rawTs = h.timestamp && !String(h.timestamp).startsWith('0001-') ? timeFmt(h.timestamp) : '—';
-    const age = h.age_sec != null && h.age_sec > 0 ? `（${h.age_sec}s 前）` : '';
     const comps = h.components || {};
     const keys = [
       ...HEALTH_COMPONENT_ORDER.filter(k => comps[k]),
@@ -491,7 +490,7 @@ function renderHealth(nodes) {
       <div class="health-meta">
         <span>服务器类型：${esc(h.server_type || '—')}</span>
         <span>数据来源：${esc(source || '—')}</span>
-        <span>快照时间：${esc(rawTs)}${age ? ' ' + esc(age) : ''}</span>
+        <span>快照时间：${esc(rawTs)}（节点时间）</span>
       </div>
       ${errorHtml}
       ${compHtml ? `<div class="health-components">${compHtml}</div>` : ''}
