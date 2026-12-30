@@ -472,7 +472,9 @@ function renderHealth(nodes) {
         ${ded}
       </div>`;
     }).join('');
-    const missing = (h.missing_components || []).map(m => `${m.component}: ${m.reason}`).join('；');
+    const missing = (h.missing_components || [])
+      .filter(m => m && m.reason !== '无硬件或被过滤')
+      .map(m => `${m.component}: ${m.reason}`).join('；');
     const warnings = [];
     if (h.stale) warnings.push('快照已过期');
     if (n.error) warnings.push(n.error);
