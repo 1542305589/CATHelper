@@ -204,6 +204,7 @@ type NodeResult struct {
 	DurationMs int64        `json:"duration_ms"`
 	Tests      []TestResult `json:"tests"`
 	Error      string       `json:"error,omitempty"`
+	SkipReason string       `json:"skip_reason,omitempty"`
 }
 
 // Summary is the cross-node analysis for one test.

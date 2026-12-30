@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Computing-Availability-Tools/CATHelper/feature/straggler/healthcheck"
 )
 
 const defaultSnapshotDir = "/modeldata/cm-snapshot"
@@ -238,6 +240,76 @@ func EvaluateHealth(snapshotDir string) *HealthInfo {
 	evaluateNPUSnapshot(info, filepath.Join(dir, "snapshot_npu.json"))
 	evaluateNetworkSnapshot(info, filepath.Join(dir, "snapshot_network.json"))
 	evaluateDiskSnapshot(info, filepath.Join(dir, "snapshot_disk.json"))
+	normalizeHealthTests(info)
+	return info
+}
+
+// HealthInfoFromResult converts a one-shot `catmonitor health -o json` result
+// (or the daemon health result) into the same precheck gate used for snapshots.
+// The one-shot command does not write snapshot files; its components/deductions
+// are the usable health information.
+func HealthInfoFromResult(res healthcheck.Result, snapshotDir string) *HealthInfo {
+	info := &HealthInfo{
+		Available:   res.Available,
+		SnapshotDir: snapshotDir,
+		Score:       res.Score,
+		Grade:       res.Grade,
+		ServerType:  res.ServerType,
+		Stale:       res.Stale,
+		AgeSec:      res.AgeSec,
+		Collectors:  map[string]string{},
+		Error:       res.Error,
+	}
+	if !res.Timestamp.IsZero() {
+		info.Timestamp = res.Timestamp.Format(time.RFC3339)
+	} else if !res.FetchedAt.IsZero() {
+		info.Timestamp = res.FetchedAt.Format(time.RFC3339)
+	}
+	if !res.Available {
+		return info
+	}
+	if res.Stale {
+		addHealthReason(info, true, nil, "health: snapshot stale")
+	}
+	for _, c := range res.Collectors {
+		if !c.Enabled {
+			continue
+		}
+		name := strings.ToLower(strings.TrimSpace(c.Name))
+		if name == "" {
+			name = strings.ToLower(strings.TrimSpace(c.Component))
+		}
+		status := strings.ToLower(strings.TrimSpace(c.Status))
+		if name != "" {
+			info.Collectors[name] = status
+		}
+		switch name {
+		case "npu", "cpu", "memory", "disk":
+			if status == "error" || status == "empty" {
+				addHealthReason(info, true, nil,
+					fmt.Sprintf("health: collector %s status=%s", name, status))
+			}
+		case "network":
+			if status == "error" || status == "empty" {
+				addHealthReason(info, false, healthRoceTests,
+					fmt.Sprintf("health: collector network status=%s", status))
+			}
+		}
+	}
+	comps := make([]string, 0, len(res.Components))
+	for comp := range res.Components {
+		comps = append(comps, comp)
+	}
+	sort.Strings(comps)
+	for _, comp := range comps {
+		cs := res.Components[comp]
+		for _, d := range cs.Deductions {
+			info.Deductions = append(info.Deductions, HealthDeduction{
+				Component: comp, Rule: d.Rule, Penalty: d.Penalty,
+			})
+			applyHealthDeduction(info, comp, d.Rule)
+		}
+	}
 	normalizeHealthTests(info)
 	return info
 }

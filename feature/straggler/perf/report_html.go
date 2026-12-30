@@ -55,7 +55,11 @@ th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border);whit
 			continue
 		}
 		seenNodes[ip] = true
-		nodeIPs = append(nodeIPs, ip)
+		if n.SkipReason != "" {
+			nodeIPs = append(nodeIPs, fmt.Sprintf("%s（跳过：%s）", ip, n.SkipReason))
+		} else {
+			nodeIPs = append(nodeIPs, ip)
+		}
 	}
 	durationSec := float64(round.DurationMs) / 1000.0
 	if round.DurationMs == 0 && !round.StartedAt.IsZero() && !round.FinishedAt.IsZero() {
@@ -70,7 +74,7 @@ th,td{text-align:left;padding:7px 9px;border-bottom:1px solid var(--border);whit
 
 	healthSkips := collectHealthSkips(round)
 	if len(healthSkips) > 0 {
-		sb.WriteString(`<div class="card"><h2>健康检查跳过</h2><div class="body"><table><thead><tr><th>节点</th><th>跳过测试</th><th>原因</th></tr></thead><tbody>`)
+		sb.WriteString(`<div class="card"><h2>离线检测运行前跳过</h2><div class="body"><table><thead><tr><th>节点</th><th>跳过测试</th><th>原因</th></tr></thead><tbody>`)
 		for _, s := range healthSkips {
 			sb.WriteString(fmt.Sprintf(`<tr><td><b>%s</b></td><td>%s</td><td class="muted">%s</td></tr>`,
 				esc(s.node), esc(strings.Join(s.tests, ", ")), esc(strings.Join(s.reasons, "；"))))

@@ -303,6 +303,9 @@ func GenerateText(round *Round) string {
 		if n.Error != "" {
 			sb.WriteString("  错误: " + n.Error + "\n")
 		}
+		if n.SkipReason != "" {
+			sb.WriteString("  跳过原因: " + n.SkipReason + "\n")
+		}
 		for _, t := range n.Tests {
 			dev := ""
 			if t.Device >= 0 {
