@@ -106,6 +106,50 @@
   @keyframes ptSpin { to { transform:rotate(360deg); } }
   @keyframes ptShimmer { 0% { left:-55%; } 100% { left:100%; } }
   @keyframes ptPulse { 0%,100% { opacity:.55; } 50% { opacity:1; } }
+  .detect-wrap { display:flex; flex-direction:column; gap:14px; }
+  .detect-hero { border:1px solid var(--border); border-radius:10px; padding:14px 16px; display:flex; align-items:center; flex-wrap:wrap; gap:10px; }
+  .detect-hero.ok { background:linear-gradient(135deg,#f0fdf4,#ecfdf5); border-color:#bbf7d0; }
+  .detect-hero.warn { background:linear-gradient(135deg,#fff7ed,#fffbeb); border-color:#fed7aa; }
+  .detect-hero-title { font-size:16px; font-weight:700; margin-bottom:4px; }
+  .detect-hero-sub { font-size:12px; color:var(--muted); line-height:1.5; }
+  .detect-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; }
+  .detect-stat { border:1px solid var(--border); border-radius:10px; background:#fff; padding:12px 14px; }
+  .detect-stat .num { font-size:22px; font-weight:700; line-height:1.1; }
+  .detect-stat .lbl { font-size:12px; color:var(--muted); margin-top:4px; }
+  .detect-stat.danger .num { color:var(--red); }
+  .detect-stat.warn .num { color:var(--amber); }
+  .detect-stat.ok .num { color:var(--green); }
+  .detect-methods { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; }
+  .detect-method { border:1px solid var(--border); border-radius:10px; padding:11px 12px; background:linear-gradient(180deg,#fff,#fafafa); }
+  .detect-method-title { font-size:13px; font-weight:600; margin-bottom:4px; }
+  .detect-method-desc { font-size:11px; color:var(--muted); line-height:1.55; }
+  .detect-method-tag { display:inline-block; font-size:10px; padding:1px 6px; border-radius:4px; background:#eef2ff; color:var(--primary); margin-top:7px; }
+  .detect-metric { border:1px solid var(--border); border-radius:10px; background:#fff; overflow:hidden; }
+  .detect-metric-head { padding:11px 14px; background:#f8fafc; border-bottom:1px solid var(--border); display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+  .detect-metric-title { font-size:13px; font-weight:600; }
+  .detect-metric-sub { font-size:11px; color:var(--muted); margin-top:2px; }
+  .detect-metric-chips { margin-left:auto; display:flex; flex-wrap:wrap; gap:5px; }
+  .detect-chip { font-size:11px; padding:2px 7px; border-radius:999px; background:#f1f5f9; color:var(--muted); white-space:nowrap; }
+  .detect-chip.hit { background:#fff7ed; color:#c2410c; font-weight:600; }
+  .detect-chip.combo { background:#fee2e2; color:#b91c1c; font-weight:600; }
+  .detect-chip.good { background:#dcfce7; color:#15803d; }
+  .detect-metric-body { padding:10px 12px 12px; }
+  .detect-metric-stats { display:flex; flex-wrap:wrap; gap:6px 12px; font-size:11px; color:var(--muted); margin-bottom:8px; }
+  .detect-table-wrap { max-height:340px; overflow:auto; border:1px solid var(--border); border-radius:8px; }
+  .detect-table { width:100%; border-collapse:collapse; font-size:12px; }
+  .detect-table th { position:sticky; top:0; background:#f8fafc; z-index:1; }
+  .detect-table th, .detect-table td { padding:6px 8px; border-bottom:1px solid var(--border); }
+  .detect-table tr.detect-anomaly td { background:#fff7ed; }
+  .detect-table tr.detect-hit td { background:#fefce8; }
+  .detect-label { font-family:var(--mono); font-size:11px; }
+  .detect-val { font-weight:600; }
+  .detect-pill { display:inline-block; min-width:34px; text-align:center; padding:1px 6px; border-radius:4px; font-size:11px; font-weight:600; white-space:nowrap; }
+  .detect-pill.hit { background:#fee2e2; color:#b91c1c; }
+  .detect-pill.ok { background:#f1f5f9; color:#94a3b8; font-weight:400; }
+  .detect-pill.combo { background:#ffedd5; color:#c2410c; }
+  .detect-pill.single { background:#fef9c3; color:#a16207; }
+  .detect-pill.normal { background:#dcfce7; color:#15803d; }
+  .detect-empty { padding:26px; text-align:center; color:var(--muted); font-size:13px; }
   .health-grid { display:grid; gap:12px; }
   .health-node { border:1px solid var(--border); border-radius:10px; background:#fff; overflow:hidden; }
   .health-node-head { display:flex; align-items:center; gap:10px; padding:12px 14px; background:#f8fafc; border-bottom:1px solid var(--border); flex-wrap:wrap; }
@@ -184,6 +228,7 @@
       <button id="offlineTabTests" class="active" onclick="setOfflineMode('tests')">压测用例集</button>
       <button id="offlineTabHistory" onclick="setOfflineMode('history')">历史压测结果</button>
       <button id="offlineTabReport" onclick="setOfflineMode('report')">压测报告</button>
+      <button id="offlineTabDetect" onclick="setOfflineMode('detect')">检测结果</button>
     </div>
   </div>
   <div id="offlineTestsView" class="offline-page">
@@ -221,6 +266,7 @@
         <div class="perf-row" style="margin-bottom:10px; align-items:center;">
           <button onclick="loadPerfHistory()">刷新历史</button>
           <button onclick="viewSelectedPerfReport()">查看压测报告</button>
+          <button onclick="viewSelectedPerfDetect()">查看检测结果</button>
           <span class="muted" id="perfSelectedHint"></span>
         </div>
         <div style="overflow:auto; max-height:60vh;">
@@ -243,6 +289,23 @@
           <span class="muted" id="perfReportHint"></span>
         </div>
         <iframe id="perfReportFrame" class="perf-report-frame" src="about:blank"></iframe>
+      </div>
+    </div>
+  </div>
+  <div id="offlineDetectView" class="offline-page" style="display:none;">
+    <div class="card">
+      <h2>检测结果 <span id="perfDetectTitle" class="muted"></span></h2>
+      <div class="body">
+        <div class="perf-row" style="margin-bottom:12px; align-items:center;">
+          <button onclick="loadPerfDetect()">刷新检测</button>
+          <button onclick="setOfflineMode('history')">选择历史结果</button>
+          <label style="display:inline-flex; align-items:center; gap:6px; margin:0 0 0 8px; font-size:13px; cursor:pointer;">
+            <input type="checkbox" id="detectOnlyAnomaly" onchange="renderPerfDetect(lastPerfDetect)" style="width:15px; height:15px; padding:0; margin:0;">
+            仅显示有命中的指标
+          </label>
+          <span class="muted" id="perfDetectHint"></span>
+        </div>
+        <div id="perfDetectBody" class="detect-wrap"><div class="empty">加载中…</div></div>
       </div>
     </div>
   </div>
@@ -476,18 +539,23 @@ function applyTopMode(mode) {
   }
 }
 function setOfflineMode(mode) {
-  mode = ['tests', 'history', 'report'].includes(mode) ? mode : 'tests';
+  mode = ['tests', 'history', 'report', 'detect'].includes(mode) ? mode : 'tests';
   offlineMode = mode;
   $('offlineTabTests').classList.toggle('active', mode === 'tests');
   $('offlineTabHistory').classList.toggle('active', mode === 'history');
   $('offlineTabReport').classList.toggle('active', mode === 'report');
+  $('offlineTabDetect').classList.toggle('active', mode === 'detect');
   $('offlineTestsView').style.display = mode === 'tests' ? '' : 'none';
   $('offlineHistoryView').style.display = mode === 'history' ? '' : 'none';
   $('offlineReportView').style.display = mode === 'report' ? '' : 'none';
+  $('offlineDetectView').style.display = mode === 'detect' ? '' : 'none';
   if (mode === 'history') loadPerfHistory();
   if (mode === 'report') {
     if (perfSelectedId) loadPerfReport();
     else loadPerfLatest();
+  }
+  if (mode === 'detect') {
+    loadPerfDetect();
   }
 }
 function setTopMode(mode) {
@@ -897,6 +965,7 @@ async function runPerfTests() {
 }
 let perfHistoryIds = [];
 let perfSelectedId = null;
+let lastPerfDetect = null;
 function fmtPerfID(id) {
   const m = String(id || '').match(/^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
   return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : id;
@@ -906,6 +975,8 @@ function updatePerfSelectionLabels() {
   if ($('perfSelectedHint')) $('perfSelectedHint').textContent = label ? '已选择：' + label : '请选择一条历史压测结果';
   if ($('perfReportTitle')) $('perfReportTitle').textContent = label ? '（' + label + '）' : '';
   if ($('perfReportHint')) $('perfReportHint').textContent = label ? '当前报告：' + label : '';
+  if ($('perfDetectTitle')) $('perfDetectTitle').textContent = label ? '（' + label + '）' : '';
+  if ($('perfDetectHint')) $('perfDetectHint').textContent = label ? '当前结果：' + label : '';
 }
 function renderPerfHistory(ids) {
   perfHistoryIds = ids || [];
@@ -930,6 +1001,10 @@ function viewSelectedPerfReport() {
   if (!perfSelectedId) { toast('请先选择一条历史压测结果', false); return; }
   setOfflineMode('report');
   loadPerfReport();
+}
+function viewSelectedPerfDetect() {
+  if (!perfSelectedId) { toast('请先选择一条历史压测结果', false); return; }
+  setOfflineMode('detect');
 }
 async function loadPerfHistory() {
   try {
@@ -971,6 +1046,150 @@ function loadPerfReport() {
     $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?t=${Date.now()}`;
   }
   updatePerfSelectionLabels();
+}
+function fmtDetectNum(v, digits) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n.toFixed(digits) : '—';
+}
+function detectFlagPill(hit) {
+  return hit ? '<span class="detect-pill hit">命中</span>' : '<span class="detect-pill ok">—</span>';
+}
+async function loadPerfDetect() {
+  try {
+    const q = perfSelectedId ? ('?id=' + encodeURIComponent(perfSelectedId)) : '';
+    const data = await getJSON('/center/business/' + encodeURIComponent(BIZ) + '/perf/detect' + q);
+    lastPerfDetect = data;
+    if (data.run_id && !perfSelectedId) {
+      perfSelectedId = data.run_id;
+      updatePerfSelectionLabels();
+    }
+    renderPerfDetect(data);
+  } catch (e) {
+    lastPerfDetect = null;
+    $('perfDetectBody').innerHTML = '<div class="detect-empty">暂无压测结果或检测失败：' + esc(e.message) + '</div>';
+  }
+}
+function renderPerfDetect(data) {
+  const body = $('perfDetectBody');
+  if (!body) return;
+  if (!data || !Array.isArray(data.metrics)) {
+    body.innerHTML = '<div class="detect-empty">暂无检测结果</div>';
+    return;
+  }
+  const th = data.thresholds || {};
+  const only = $('detectOnlyAnomaly') && $('detectOnlyAnomaly').checked;
+  const combined = Number(data.combined_anomalies || 0);
+  const single = Number(data.single_method_hits || 0);
+  const anomalyMetrics = Number(data.anomaly_metrics || 0);
+  let metrics = data.metrics;
+  if (only) metrics = metrics.filter(m => (m.samples || []).some(s => s.votes > 0));
+  const heroClass = combined > 0 ? 'warn' : 'ok';
+  const heroTitle = combined > 0 ? `发现 ${combined} 个综合疑似慢卡样本` : '未发现综合疑似慢卡样本';
+  let heroSub = '当前压测轮次所有指标在低方向均未检出异常。';
+  if (combined > 0) {
+    heroSub = `涉及 ${anomalyMetrics} 个指标；单方法命中 ${single} 个样本，综合异常需至少 2 种方法同时命中。`;
+  } else if (single > 0) {
+    heroSub = `没有达到 2 种方法共同命中的样本；存在 ${single} 个单方法命中样本，可展开查看。`;
+  }
+  let html = `<div class="detect-hero ${heroClass}">
+    <div style="flex:1;min-width:220px;">
+      <div class="detect-hero-title">${esc(heroTitle)}</div>
+      <div class="detect-hero-sub">${esc(heroSub)}</div>
+    </div>
+    <span class="detect-chip ${combined > 0 ? 'combo' : 'good'}">仅分析小方向（低值异常）</span>
+  </div>`;
+  html += `<div class="detect-stats">
+    <div class="detect-stat"><div class="num">${Number(data.total_metrics || 0)}</div><div class="lbl">分析指标数</div></div>
+    <div class="detect-stat"><div class="num">${Number(data.total_samples || 0)}</div><div class="lbl">参与样本数</div></div>
+    <div class="detect-stat ${combined > 0 ? 'danger' : 'ok'}"><div class="num">${combined}</div><div class="lbl">综合疑似异常（≥2 方法）</div></div>
+    <div class="detect-stat ${single > 0 ? 'warn' : ''}"><div class="num">${single}</div><div class="lbl">单方法命中</div></div>
+    <div class="detect-stat ${anomalyMetrics > 0 ? 'warn' : ''}"><div class="num">${anomalyMetrics}</div><div class="lbl">涉及异常指标</div></div>
+  </div>`;
+  html += `<div class="detect-methods">
+    <div class="detect-method">
+      <div class="detect-method-title">KMeans 肘部法</div>
+      <div class="detect-method-desc">同 KPI 检测：Z-score 标准化 + 肘部法自动选 K + 多数簇基线，低于基线正常带下界（低方向）判为异常。</div>
+      <span class="detect-method-tag">正常带 ${fmtDetectNum(th.band_low, 2)} ~ ${fmtDetectNum(th.band_high, 2)}</span>
+    </div>
+    <div class="detect-method">
+      <div class="detect-method-title">KMeans K=2</div>
+      <div class="detect-method-desc">同 KPI 检测：强制 2 簇，大/小簇样本数比例 ≥ ${Number(th.kmeans_k2_size_ratio || 2)} 时小簇为异常，仅保留低值方向。</div>
+      <span class="detect-method-tag">大/小簇 ≥ ${Number(th.kmeans_k2_size_ratio || 2)}</span>
+    </div>
+    <div class="detect-method">
+      <div class="detect-method-title">Z-Score</div>
+      <div class="detect-method-desc">按整体均值和总体标准差标准化，仅当 Z-Score 足够小（负向）时判为低值异常。</div>
+      <span class="detect-method-tag">Z ≤ ${fmtDetectNum(th.zscore, 2)}</span>
+    </div>
+    <div class="detect-method">
+      <div class="detect-method-title">相对中位数倍数</div>
+      <div class="detect-method-desc">样本值 / 同指标中位数，低于阈值说明明显慢于中位水平。</div>
+      <span class="detect-method-tag">值 / 中位数 &lt; ${fmtDetectNum(th.median_ratio, 2)}</span>
+    </div>
+  </div>`;
+  if (!metrics.length) {
+    html += `<div class="detect-empty">${only ? '当前没有命中的指标' : '暂无检测数据'}</div>`;
+  } else {
+    metrics.forEach(m => {
+      const samples = Array.isArray(m.samples) ? m.samples : [];
+      const hasAnomaly = Number(m.combined_anomalies || 0) > 0;
+      const hasHit = samples.some(s => Number(s.votes || 0) > 0);
+      html += `<div class="detect-metric">
+        <div class="detect-metric-head">
+          <div>
+            <div class="detect-metric-title">${esc(m.operator || m.id)} · ${esc(m.component || '')}</div>
+            <div class="detect-metric-sub">${esc(m.category || '')} · 单位 ${esc(m.unit || '—')}</div>
+          </div>
+          <div class="detect-metric-chips">
+            <span class="detect-chip ${Number(m.kmeans_elbow_count || 0) ? 'hit' : ''}">肘部 ${Number(m.kmeans_elbow_count || 0)}</span>
+            <span class="detect-chip ${Number(m.kmeans_k2_count || 0) ? 'hit' : ''}">K=2 ${Number(m.kmeans_k2_count || 0)}</span>
+            <span class="detect-chip ${Number(m.zscore_count || 0) ? 'hit' : ''}">Z-Score ${Number(m.zscore_count || 0)}</span>
+            <span class="detect-chip ${Number(m.median_ratio_count || 0) ? 'hit' : ''}">中位数倍数 ${Number(m.median_ratio_count || 0)}</span>
+            <span class="detect-chip ${hasAnomaly ? 'combo' : (hasHit ? 'hit' : 'good')}">${hasAnomaly ? '综合异常 ' + Number(m.combined_anomalies || 0) : (hasHit ? '单方法命中' : '正常')}</span>
+          </div>
+        </div>
+        <div class="detect-metric-body">
+          <div class="detect-metric-stats">
+            <span>样本 ${Number(m.count || 0)}</span>
+            <span>均值 ${fmtDetectNum(m.mean, 3)}</span>
+            <span>中位数 ${fmtDetectNum(m.median, 3)}</span>
+            <span>最小 ${fmtDetectNum(m.min, 3)}</span>
+            <span>最大 ${fmtDetectNum(m.max, 3)}</span>
+            <span>标准差 ${fmtDetectNum(m.stddev, 3)}</span>
+            <span>最高票数 ${Number(m.max_votes || 0)}/4</span>
+          </div>
+          <div class="detect-table-wrap">
+            <table class="detect-table">
+              <thead><tr>
+                <th>样本 / 设备</th><th>数值</th><th>相对中位数</th><th>Z-Score</th>
+                <th>KMeans 肘部法</th><th>KMeans K=2</th><th>Z-Score 命中</th><th>中位数倍数</th><th>综合判定</th>
+              </tr></thead>
+              <tbody>${samples.map(s => {
+                const rowClass = s.anomaly ? 'detect-anomaly' : (Number(s.votes || 0) > 0 ? 'detect-hit' : '');
+                let combo = '<span class="detect-pill normal">正常</span>';
+                if (s.anomaly) combo = `<span class="detect-pill combo">综合异常 · ${Number(s.votes || 0)}/4</span>`;
+                else if (Number(s.votes || 0) > 0) combo = `<span class="detect-pill single">单方法命中 · ${Number(s.votes || 0)}/4</span>`;
+                const val = Number(s.value);
+                const valueText = Number.isFinite(val) ? val.toFixed(3) : esc(String(s.value));
+                return `<tr class="${rowClass}">
+                  <td class="detect-label">${esc(s.label || '')}</td>
+                  <td><span class="detect-val">${valueText}</span> <span class="muted">${esc(m.unit || '')}</span></td>
+                  <td>${fmtDetectNum(s.median_ratio, 3)}</td>
+                  <td>${fmtDetectNum(s.zscore, 2)}</td>
+                  <td>${detectFlagPill(!!s.flag_kmeans_elbow)}</td>
+                  <td>${detectFlagPill(!!s.flag_kmeans_k2)}</td>
+                  <td>${detectFlagPill(!!s.flag_zscore)}</td>
+                  <td>${detectFlagPill(!!s.flag_median_ratio)}</td>
+                  <td>${combo}</td>
+                </tr>`;
+              }).join('')}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>`;
+    });
+  }
+  body.innerHTML = html;
 }
 
 function stateLabel(s) {
