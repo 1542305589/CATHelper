@@ -182,6 +182,17 @@
   #kpiMetricTabs button { white-space:nowrap; padding:7px 10px; }
   .tab-body { padding:14px; }
   pre { margin:0; font-family:var(--mono); font-size:12px; line-height:1.5; white-space:pre-wrap; word-break:break-all; max-height:65vh; overflow:auto; background:#0f172a; color:#e2e8f0; padding:14px; border-radius:8px; }
+  .log-modal { position:fixed; inset:0; background:rgba(15,23,42,.62); display:none; align-items:center; justify-content:center; z-index:120; padding:24px; }
+  .log-modal.open { display:flex; }
+  .log-modal-card { width:min(1180px,96vw); height:min(82vh,880px); background:#0b1220; border:1px solid #334155; border-radius:12px; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 24px 64px rgba(0,0,0,.45); }
+  .log-modal-head { display:flex; align-items:center; gap:10px; padding:10px 14px; background:#111827; border-bottom:1px solid #334155; color:#e5e7eb; flex-wrap:wrap; }
+  .log-modal-title { font-size:13px; font-weight:600; }
+  .log-modal-head .muted { color:#94a3b8; }
+  .log-modal-actions { margin-left:auto; display:flex; gap:8px; }
+  .log-modal-actions button { background:#1f2937; color:#e5e7eb; border-color:#374151; }
+  .log-modal-actions button:hover { border-color:#60a5fa; color:#fff; }
+  .log-modal-body { flex:1; min-height:0; background:#0b1220; padding:12px 14px; overflow:auto; }
+  .log-modal-body pre { margin:0; max-height:none; background:transparent; color:#d1e7ff; padding:0; border-radius:0; font-size:12px; line-height:1.55; min-height:100%; white-space:pre-wrap; word-break:break-all; }
   .muted { color:var(--muted); font-size:12px; }
   .empty { color:var(--muted); font-size:13px; padding:20px; text-align:center; }
   #detail .ts { color:#94a3b8; }
@@ -436,7 +447,6 @@
       <h2>业务容器日志</h2>
       <div class="body">
         <div id="bizLogTargets" class="muted">加载中…</div>
-        <pre id="bizLogContent" style="display:none; margin-top:10px; max-height:45vh;"></pre>
       </div>
     </div>
   </div>
@@ -512,7 +522,19 @@
 </div>
 
 <div id="toast" class="toast"></div>
-
+<div id="logModal" class="log-modal" onclick="if (event.target === this) closeBusinessLog()">
+  <div class="log-modal-card">
+    <div class="log-modal-head">
+      <div class="log-modal-title">容器日志</div>
+      <span class="muted" id="logModalMeta"></span>
+      <span class="log-modal-actions">
+        <button onclick="refreshBusinessLog()">刷新</button>
+        <button onclick="closeBusinessLog()">关闭</button>
+      </span>
+    </div>
+    <div class="log-modal-body"><pre id="logModalContent"></pre></div>
+  </div>
+</div>
 <script>
 const $ = id => document.getElementById(id);
 const parts = location.pathname.split('/');
@@ -1360,26 +1382,44 @@ function renderBusinessLogs(b) {
     el.innerHTML = '<div class="muted">暂无业务容器</div>';
     return;
   }
-  el.innerHTML = targets.map(t => `<div class="row" style="margin-bottom:6px; align-items:center;">
-    <span>${esc(t.node_addr)} @ ${esc(t.container)}</span>
-    <span class="muted">日志：${esc(t.log_path || ('/tmp/straggler-' + t.container + '.log'))}</span>
-    <button onclick="viewBusinessLog('${escJS(t.node_addr)}','${escJS(t.container)}')">查看日志</button>
-  </div>`).join('');
+  el.innerHTML = targets.map(t => {
+    const logPath = t.log_path || ('/tmp/straggler-' + t.container + '.log');
+    return `<div class="row" style="margin-bottom:6px; align-items:center;">
+      <span>${esc(t.node_addr)} @ ${esc(t.container)}</span>
+      <span class="muted">日志：${esc(logPath)}</span>
+      <button onclick="viewBusinessLog('${escJS(t.node_addr)}','${escJS(t.container)}','${escJS(logPath)}')">查看日志</button>
+    </div>`;
+  }).join('');
 }
-async function viewBusinessLog(nodeAddr, container) {
-  const pre = $('bizLogContent');
-  if (!pre) return;
-  pre.style.display = '';
+let currentLogTarget = null;
+async function loadBusinessLog() {
+  if (!currentLogTarget) return;
+  const pre = $('logModalContent');
   pre.textContent = '加载日志中…';
+  const { nodeAddr, container } = currentLogTarget;
   try {
-    const r = await fetch(`/center/business/${encodeURIComponent(BIZ)}/log?node_addr=${encodeURIComponent(nodeAddr)}&container=${encodeURIComponent(container)}&lines=300`);
+    const r = await fetch(`/center/business/${encodeURIComponent(BIZ)}/log?node_addr=${encodeURIComponent(nodeAddr)}&container=${encodeURIComponent(container)}&lines=500`);
     if (!r.ok) throw new Error((await r.text()) || ('HTTP ' + r.status));
     const d = await r.json();
     pre.textContent = d.content || '（日志为空）';
+    const body = pre.parentElement;
+    if (body) body.scrollTop = body.scrollHeight;
   } catch (e) {
     pre.textContent = '加载失败：' + e.message;
   }
 }
+function viewBusinessLog(nodeAddr, container, logPath) {
+  currentLogTarget = { nodeAddr, container, logPath };
+  $('logModalMeta').textContent = `${nodeAddr} @ ${container}${logPath ? ' · ' + logPath : ''}`;
+  $('logModal').classList.add('open');
+  loadBusinessLog();
+}
+function refreshBusinessLog() { loadBusinessLog(); }
+function closeBusinessLog() {
+  currentLogTarget = null;
+  $('logModal').classList.remove('open');
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeBusinessLog(); });
 
 function renderHistory(cycles) {
   latestProfilerCycles = cycles || [];
