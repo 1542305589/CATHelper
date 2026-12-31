@@ -232,9 +232,9 @@
   <aside class="offline-side-nav" id="offlineNav">
     <div class="offline-side-title">离线压测</div>
     <button id="offlineTabTests" class="offline-nav-btn active" data-section="offlineTestsView" onclick="setOfflineMode('tests')">压测用例集</button>
-    <button id="offlineTabHistory" class="offline-nav-btn" data-section="offlineHistoryView" onclick="setOfflineMode('history')">历史压测结果</button>
     <button id="offlineTabReport" class="offline-nav-btn" data-section="offlineReportView" onclick="setOfflineMode('report')">压测报告</button>
     <button id="offlineTabDetect" class="offline-nav-btn" data-section="offlineDetectView" onclick="setOfflineMode('detect')">检测结果</button>
+    <button id="offlineTabHistory" class="offline-nav-btn" data-section="offlineHistoryView" onclick="setOfflineMode('history')">历史压测结果</button>
   </aside>
   <div class="offline-content">
     <div id="offlineTestsView" class="offline-section">
@@ -261,26 +261,6 @@
           <div class="perf-row" style="margin-top:10px">
             <button class="primary" id="btnPerfRun" onclick="runPerfTests()">开始压测</button>
             <span class="muted" id="perfStatus"></span>
-          </div>
-        </div>
-      </div>
-    </div>
-    <div id="offlineHistoryView" class="offline-section">
-      <div class="card">
-        <h2>历史压测结果 <span id="perfHistoryCount" class="muted"></span></h2>
-        <div class="body">
-          <div class="perf-row" style="margin-bottom:10px; align-items:center;">
-            <button onclick="loadPerfHistory()">刷新历史</button>
-            <button onclick="viewSelectedPerfReport()">查看压测报告</button>
-            <button onclick="viewSelectedPerfDetect()">查看检测结果</button>
-            <span class="muted" id="perfSelectedHint"></span>
-          </div>
-          <div style="overflow:auto; max-height:60vh;">
-            <table>
-              <thead><tr><th>#</th><th>压测时间</th><th>结果 ID</th></tr></thead>
-              <tbody id="perfHistoryBody"></tbody>
-            </table>
-            <div id="perfHistoryEmpty" class="empty">暂无历史结果</div>
           </div>
         </div>
       </div>
@@ -312,6 +292,26 @@
             <span class="muted" id="perfDetectHint"></span>
           </div>
           <div id="perfDetectBody" class="detect-wrap"><div class="empty">加载中…</div></div>
+        </div>
+      </div>
+    </div>
+    <div id="offlineHistoryView" class="offline-section">
+      <div class="card">
+        <h2>历史压测结果 <span id="perfHistoryCount" class="muted"></span></h2>
+        <div class="body">
+          <div class="perf-row" style="margin-bottom:10px; align-items:center;">
+            <button onclick="loadPerfHistory()">刷新历史</button>
+            <button onclick="viewSelectedPerfReport()">查看压测报告</button>
+            <button onclick="viewSelectedPerfDetect()">查看检测结果</button>
+            <span class="muted" id="perfSelectedHint"></span>
+          </div>
+          <div style="overflow:auto; max-height:60vh;">
+            <table>
+              <thead><tr><th>#</th><th>压测时间</th><th>结果 ID</th></tr></thead>
+              <tbody id="perfHistoryBody"></tbody>
+            </table>
+            <div id="perfHistoryEmpty" class="empty">暂无历史结果</div>
+          </div>
         </div>
       </div>
     </div>
@@ -549,9 +549,9 @@ function applyTopMode(mode) {
 }
 const OFFLINE_SECTIONS = {
   tests: 'offlineTestsView',
-  history: 'offlineHistoryView',
   report: 'offlineReportView',
   detect: 'offlineDetectView',
+  history: 'offlineHistoryView',
 };
 let offlineNavLockUntil = 0;
 let offlineNavTicking = false;
