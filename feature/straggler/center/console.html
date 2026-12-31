@@ -46,6 +46,11 @@
   .biz-head .name { font-weight:600; }
   .del-row { margin-left:auto; }
   .biz-node-strip { padding:0 14px 10px; }
+  .biz-body-wrap { display:grid; grid-template-rows:0fr; transition:grid-template-rows .25s ease; }
+  .biz-body-wrap.open { grid-template-rows:1fr; }
+  .biz-body-inner { overflow:hidden; min-height:0; opacity:0; transition:opacity .2s ease; }
+  .biz-body-wrap.open .biz-body-inner { opacity:1; }
+  .biz-detail-body { border-top:1px solid var(--border); }
   .biz-nodes { display:flex; gap:6px; overflow-x:auto; padding:2px 0 4px; max-width:100%; }
   .biz-nodes::-webkit-scrollbar { height:6px; }
   .biz-nodes::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:999px; }
@@ -227,8 +232,8 @@ function render(list) {
   document.querySelectorAll('#list .biz-head').forEach(h => {
     const name = h.querySelector('.name').textContent;
     const card = h.closest('.card');
-    const body = card ? card.querySelector('.body') : null;
-    if (body && body.style.display !== 'none') expanded.add(name);
+    const wrap = card ? card.querySelector('.biz-body-wrap') : null;
+    if (wrap && wrap.classList.contains('open')) expanded.add(name);
   });
   document.querySelectorAll('#list input').forEach(i => { inputVals[i.id] = i.value; });
   // 记录当前焦点与光标位置，重建 DOM 后恢复，避免输入途中 5s 刷新打断输入
@@ -270,18 +275,22 @@ function render(list) {
       <div class="biz-node-strip">
         <div class="biz-nodes" title="业务节点">${nodeChips || '<span class="muted">暂无节点</span>'}</div>
       </div>
-      <div class="body" style="display:${expanded.has(b.name) ? '' : 'none'}">
-        <table>
-          <thead><tr><th>节点@容器名</th><th>等待完成采集时间</th><th>操作</th></tr></thead>
-          <tbody>${targetRows || '<tr><td colspan="3" class="muted">暂无容器</td></tr>'}</tbody>
-        </table>
-        <div class="row mt">
-          <input id="addTarget-${escAttr(b.name)}" placeholder="ip:port@容器名" style="width:300px" value="${escAttr(inputVals['addTarget-' + b.name] ?? '')}">
-          <button onclick="addTarget('${escJS(b.name)}')">添加容器</button>
-          <button onclick="openKPIFilter('${escJS(b.name)}')">KPI device/metric 过滤</button>
-          <input id="vllm-${escAttr(b.name)}" placeholder="vllm /metrics URL" style="width:280px" value="${escAttr(inputVals['vllm-' + b.name] ?? (b.vllm_metrics || ''))}">
-          <button onclick="setVllm('${escJS(b.name)}')">设置 vllm 接口</button>
-          ${b.vllm_metrics ? `<button class="danger" onclick="unsetVllm('${escJS(b.name)}')">清除</button>` : ''}
+      <div class="biz-body-wrap ${expanded.has(b.name) ? 'open' : ''}">
+        <div class="biz-body-inner">
+          <div class="body biz-detail-body">
+            <table>
+              <thead><tr><th>节点@容器名</th><th>等待完成采集时间</th><th>操作</th></tr></thead>
+              <tbody>${targetRows || '<tr><td colspan="3" class="muted">暂无容器</td></tr>'}</tbody>
+            </table>
+            <div class="row mt">
+              <input id="addTarget-${escAttr(b.name)}" placeholder="ip:port@容器名" style="width:300px" value="${escAttr(inputVals['addTarget-' + b.name] ?? '')}">
+              <button onclick="addTarget('${escJS(b.name)}')">添加容器</button>
+              <button onclick="openKPIFilter('${escJS(b.name)}')">KPI device/metric 过滤</button>
+              <input id="vllm-${escAttr(b.name)}" placeholder="vllm /metrics URL" style="width:280px" value="${escAttr(inputVals['vllm-' + b.name] ?? (b.vllm_metrics || ''))}">
+              <button onclick="setVllm('${escJS(b.name)}')">设置 vllm 接口</button>
+              ${b.vllm_metrics ? `<button class="danger" onclick="unsetVllm('${escJS(b.name)}')">清除</button>` : ''}
+            </div>
+          </div>
         </div>
       </div>`;
     el.appendChild(card);
@@ -299,12 +308,12 @@ function render(list) {
 
 function toggleDetail(head) {
   const card = head.closest('.card');
-  const body = card ? card.querySelector('.body') : null;
-  if (!body) return;
-  const willOpen = body.style.display === 'none';
+  const wrap = card ? card.querySelector('.biz-body-wrap') : null;
+  if (!wrap) return;
+  const willOpen = !wrap.classList.contains('open');
   // Only one business can stay expanded at a time.
-  document.querySelectorAll('#list .card .body').forEach(b => { b.style.display = 'none'; });
-  if (willOpen) body.style.display = '';
+  document.querySelectorAll('#list .biz-body-wrap').forEach(w => w.classList.remove('open'));
+  if (willOpen) wrap.classList.add('open');
 }
 
 async function addBusiness() {
@@ -367,9 +376,10 @@ function renderNodes(nodes) {
     return;
   }
   el.innerHTML = `<table>
-    <thead><tr><th>节点</th><th>状态</th><th>等待完成采集时间</th><th>操作</th></tr></thead>
+    <thead><tr><th>节点</th><th>守护进程端口</th><th>状态</th><th>等待完成采集时间</th><th>操作</th></tr></thead>
     <tbody>${nodes.map(n => `<tr>
-      <td><span class="node-chip" style="background:${nodeColor(n.ip)}" title="${escAttr(n.ip)}">${escAttr(n.ip)}</span><span class="muted">:${n.port}</span></td>
+      <td><span class="node-chip" style="background:${nodeColor(n.ip)}" title="${escAttr(n.ip)}">${escAttr(n.ip)}</span></td>
+      <td>${n.port}</td>
       <td><span class="badge ${n.state}">${stateLabel(n.state)}</span></td>
       <td>${n.collect_wait ? n.collect_wait + 's' : '—'}</td>
       <td>
