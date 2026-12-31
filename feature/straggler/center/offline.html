@@ -12,18 +12,18 @@
   header h1 { font-size:16px; margin:0; }
   .back { color:var(--primary); text-decoration:none; font-size:13px; }
   .refresh { margin-left:auto; color:var(--muted); font-size:12px; }
-  .page-wrap { max-width:1500px; margin:0 auto; padding:16px 20px; display:flex; flex-direction:column; gap:16px; }
+  .page-wrap { max-width:none; margin:0; padding:12px 16px; display:flex; flex-direction:column; gap:16px; }
   .flow-nav { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; padding:10px 14px; background:var(--card); border:1px solid var(--border); border-radius:10px; }
   .flow-nav a, .flow-nav span.step { text-decoration:none; color:var(--muted); padding:4px 9px; border-radius:7px; }
   .flow-nav a:hover { background:#eff6ff; color:var(--primary); }
   .flow-nav .step.active { background:#eff6ff; color:var(--primary); font-weight:600; }
   .flow-arrow { color:#93c5fd; font-size:15px; animation:flowArrow 1.2s ease-in-out infinite; }
   @keyframes flowArrow { 0%,100% { transform:translateX(-2px); opacity:.45; } 50% { transform:translateX(3px); opacity:1; } }
-  #offlineView { display:grid; grid-template-columns:190px minmax(0,1fr); gap:18px; align-items:start; }
+  #offlineView { display:grid; grid-template-columns:160px minmax(0,1fr); gap:14px; align-items:start; }
   @media (max-width:900px) { #offlineView { grid-template-columns:1fr; } .offline-side-nav { position:static !important; flex-direction:row !important; overflow:auto; } }
-  .offline-side-nav { position:sticky; top:68px; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:8px; display:flex; flex-direction:column; gap:4px; }
-  .offline-side-title { font-size:12px; font-weight:600; color:var(--muted); padding:8px 10px 6px; }
-  .offline-nav-btn { border:none; background:none; text-align:left; padding:10px 12px; border-radius:8px; font-size:13px; color:var(--text); cursor:pointer; border-left:3px solid transparent; transition:all .15s; white-space:nowrap; }
+  .offline-side-nav { position:sticky; top:68px; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:6px; display:flex; flex-direction:column; gap:3px; }
+  .offline-side-title { font-size:12px; font-weight:600; color:var(--muted); padding:7px 8px 5px; }
+  .offline-nav-btn { border:none; background:none; text-align:left; padding:9px 10px; border-radius:8px; font-size:13px; color:var(--text); cursor:pointer; border-left:3px solid transparent; transition:all .15s; white-space:nowrap; }
   .offline-nav-btn:hover { background:#f8fafc; color:var(--primary); border-color:transparent; }
   .offline-nav-btn.active { background:#eff6ff; color:var(--primary); font-weight:600; border-left-color:var(--primary); }
   .offline-content { display:flex; flex-direction:column; gap:18px; min-width:0; }
@@ -153,13 +153,6 @@
   <span class="refresh">每 5s 自动刷新</span>
 </header>
 <div class="page-wrap">
-  <div class="flow-nav">
-    <a href="/center/healthcheck">健康检查</a>
-    <span class="flow-arrow">→</span>
-    <span class="step active">离线压测</span>
-    <span class="flow-arrow">→</span>
-    <a href="/center/online">在线检测</a>
-  </div>
   <div id="offlineView">
     <aside class="offline-side-nav" id="offlineNav">
       <div class="offline-side-title">离线压测</div>

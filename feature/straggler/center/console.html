@@ -13,9 +13,10 @@
   header h1 { font-size:16px; margin:0; }
   .refresh { margin-left:auto; color:var(--muted); font-size:12px; }
   .wrap { max-width:1500px; margin:0 auto; padding:16px 20px; display:flex; flex-direction:column; gap:16px; }
-  .home-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.3fr); gap:16px; align-items:start; }
+  .home-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.3fr); gap:16px; align-items:stretch; }
   @media (max-width:1100px) { .home-grid { grid-template-columns:1fr; } }
-  .home-grid .body { overflow-x:auto; }
+  .home-grid > .card { display:flex; flex-direction:column; min-width:0; }
+  .home-grid .body { overflow-x:auto; flex:1; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:10px; }
   .card > h2 { font-size:13px; margin:0; padding:10px 14px; border-bottom:1px solid var(--border); font-weight:600; }
   .body { padding:12px 14px; }
@@ -225,7 +226,8 @@ function render(list) {
   const inputVals = {};
   document.querySelectorAll('#list .biz-head').forEach(h => {
     const name = h.querySelector('.name').textContent;
-    const body = h.nextElementSibling;
+    const card = h.closest('.card');
+    const body = card ? card.querySelector('.body') : null;
     if (body && body.style.display !== 'none') expanded.add(name);
   });
   document.querySelectorAll('#list input').forEach(i => { inputVals[i.id] = i.value; });
@@ -296,8 +298,13 @@ function render(list) {
 }
 
 function toggleDetail(head) {
-  const body = head.nextElementSibling;
-  body.style.display = body.style.display === 'none' ? '' : 'none';
+  const card = head.closest('.card');
+  const body = card ? card.querySelector('.body') : null;
+  if (!body) return;
+  const willOpen = body.style.display === 'none';
+  // Only one business can stay expanded at a time.
+  document.querySelectorAll('#list .card .body').forEach(b => { b.style.display = 'none'; });
+  if (willOpen) body.style.display = '';
 }
 
 async function addBusiness() {
@@ -362,7 +369,7 @@ function renderNodes(nodes) {
   el.innerHTML = `<table>
     <thead><tr><th>节点</th><th>状态</th><th>等待完成采集时间</th><th>操作</th></tr></thead>
     <tbody>${nodes.map(n => `<tr>
-      <td>${escAttr(n.ip)}:${n.port}</td>
+      <td><span class="node-chip" style="background:${nodeColor(n.ip)}" title="${escAttr(n.ip)}">${escAttr(n.ip)}</span><span class="muted">:${n.port}</span></td>
       <td><span class="badge ${n.state}">${stateLabel(n.state)}</span></td>
       <td>${n.collect_wait ? n.collect_wait + 's' : '—'}</td>
       <td>
