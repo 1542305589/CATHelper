@@ -33,6 +33,26 @@ func (f *fakeHostRuntime) CreateContainer(_ context.Context, name, image string,
 	return nil
 }
 
+func TestParseDockerPSOutput(t *testing.T) {
+	out := []byte("worker-b\tsw:latest\tUp 2 hours\t\n" +
+		"worker-a\tubuntu:22.04\tExited (0) 5 minutes ago\t\n" +
+		"paused-c\tbusybox\tUp 1 minute (Paused)\t\n")
+	list := parseDockerPSOutput(out)
+	if len(list) != 3 {
+		t.Fatalf("containers = %+v", list)
+	}
+	// sorted by name: paused-c, worker-a, worker-b
+	if list[0].Name != "paused-c" || list[0].State != "running" {
+		t.Fatalf("paused-c = %+v", list[0])
+	}
+	if list[1].Name != "worker-a" || list[1].State != "exited" || list[1].Image != "ubuntu:22.04" {
+		t.Fatalf("worker-a = %+v", list[1])
+	}
+	if list[2].Name != "worker-b" || list[2].State != "running" {
+		t.Fatalf("worker-b = %+v", list[2])
+	}
+}
+
 func TestProvisionContainerExistingAndNew(t *testing.T) {
 	base := &fakeContainerRuntime{dynoInstalled: true, dynologInstalled: true, msmonitorInstalled: true}
 	rt := &fakeHostRuntime{fakeContainerRuntime: base, logOutput: "hello log"}

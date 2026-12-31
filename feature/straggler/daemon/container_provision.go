@@ -33,12 +33,27 @@ type HostContainerRuntime interface {
 	CreateContainer(ctx context.Context, name, image string, args []string) error
 }
 
-func (r DockerRuntime) ListContainers(ctx context.Context) ([]HostContainer, error) {
-	format := "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.State}}"
-	out, err := execCommandCombined(ctx, r.dockerBin(), "ps", "-a", "--format", format)
-	if err != nil {
-		return nil, fmt.Errorf("docker ps: %w (%s)", err, strings.TrimSpace(string(out)))
+func containerStateFromStatus(status string) string {
+	s := strings.ToLower(strings.TrimSpace(status))
+	switch {
+	case strings.HasPrefix(s, "up"):
+		return "running"
+	case strings.HasPrefix(s, "exited"):
+		return "exited"
+	case strings.HasPrefix(s, "created"):
+		return "created"
+	case strings.HasPrefix(s, "paused"):
+		return "paused"
+	case strings.HasPrefix(s, "restarting"):
+		return "restarting"
+	case strings.HasPrefix(s, "dead"):
+		return "dead"
+	default:
+		return s
 	}
+}
+
+func parseDockerPSOutput(out []byte) []HostContainer {
 	containers := make([]HostContainer, 0)
 	for _, line := range strings.Split(string(out), "\n") {
 		line = strings.TrimSpace(line)
@@ -56,15 +71,24 @@ func (r DockerRuntime) ListContainers(ctx context.Context) ([]HostContainer, err
 		if len(parts) > 2 {
 			hc.Status = strings.TrimSpace(parts[2])
 		}
-		if len(parts) > 3 {
-			hc.State = strings.ToLower(strings.TrimSpace(parts[3]))
-		}
+		hc.State = containerStateFromStatus(hc.Status)
 		if hc.Name != "" {
 			containers = append(containers, hc)
 		}
 	}
 	sort.Slice(containers, func(i, j int) bool { return containers[i].Name < containers[j].Name })
-	return containers, nil
+	return containers
+}
+
+func (r DockerRuntime) ListContainers(ctx context.Context) ([]HostContainer, error) {
+	// Docker ps does not expose .State on all supported Docker versions; derive
+	// state from the supported .Status field instead.
+	format := "{{.Names}}\t{{.Image}}\t{{.Status}}"
+	out, err := execCommandCombined(ctx, r.dockerBin(), "ps", "-a", "--format", format)
+	if err != nil {
+		return nil, fmt.Errorf("docker ps: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return parseDockerPSOutput(out), nil
 }
 
 func (r DockerRuntime) CreateContainer(ctx context.Context, name, image string, args []string) error {
