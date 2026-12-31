@@ -12,8 +12,8 @@
   header { background:var(--card); border-bottom:1px solid var(--border); padding:12px 20px; display:flex; align-items:center; gap:12px; }
   header h1 { font-size:16px; margin:0; }
   .refresh { margin-left:auto; color:var(--muted); font-size:12px; }
-  .wrap { max-width:1500px; margin:0 auto; padding:16px 20px; display:flex; flex-direction:column; gap:16px; }
-  .home-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.3fr); gap:16px; align-items:stretch; }
+  .wrap { width:100%; max-width:none; margin:0; padding:12px 16px; display:flex; flex-direction:column; gap:16px; }
+  .home-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr); gap:18px; align-items:stretch; }
   @media (max-width:1100px) { .home-grid { grid-template-columns:1fr; } }
   .home-grid > .card { display:flex; flex-direction:column; min-width:0; }
   .home-grid .body { overflow-x:auto; flex:1; }
