@@ -8,9 +8,11 @@ import (
 
 type fakeHostRuntime struct {
 	*fakeContainerRuntime
-	hostContainers []HostContainer
-	created        []string
-	logOutput      string
+	hostContainers    []HostContainer
+	created           []string
+	startedContainers []string
+	startErr          error
+	logOutput         string
 }
 
 func (f *fakeHostRuntime) Exec(ctx context.Context, container string, args ...string) ([]byte, error) {
@@ -30,6 +32,16 @@ func (f *fakeHostRuntime) ListContainers(context.Context) ([]HostContainer, erro
 
 func (f *fakeHostRuntime) CreateContainer(_ context.Context, name, image string, args []string) error {
 	f.created = append(f.created, name+"|"+image+"|"+strings.Join(args, " "))
+	f.containerState = "running"
+	return nil
+}
+
+func (f *fakeHostRuntime) StartContainer(_ context.Context, container string) error {
+	if f.startErr != nil {
+		return f.startErr
+	}
+	f.startedContainers = append(f.startedContainers, container)
+	f.containerState = "running"
 	return nil
 }
 
@@ -76,6 +88,26 @@ func TestProvisionContainerExistingAndNew(t *testing.T) {
 	if !strings.Contains(joinedStart, "nohup sh '/tmp/straggler-start-worker-a.sh' > '/tmp/worker-a.log'") {
 		t.Fatalf("started commands = %s", joinedStart)
 	}
+
+	// Existing stopped container is started automatically before install.
+	base.containerState = "exited"
+	res = d.provisionContainer(context.Background(), ProvisionContainerRequest{
+		Container: "worker-stopped", Mode: "existing",
+		StartCommand: "echo hi", LogPath: "/tmp/worker-stopped.log",
+	})
+	if !res.OK || len(rt.startedContainers) != 1 || rt.startedContainers[0] != "worker-stopped" {
+		t.Fatalf("provision stopped existing = %+v started=%v", res, rt.startedContainers)
+	}
+	base.containerState = "exited"
+	rt.startErr = context.DeadlineExceeded
+	res = d.provisionContainer(context.Background(), ProvisionContainerRequest{
+		Container: "worker-start-fail", Mode: "existing",
+		StartCommand: "echo hi", LogPath: "/tmp/worker-start-fail.log",
+	})
+	if res.OK || res.Stage != "start" {
+		t.Fatalf("provision start failure = %+v", res)
+	}
+	rt.startErr = nil
 
 	res = d.provisionContainer(context.Background(), ProvisionContainerRequest{
 		Container: "worker-new", Mode: "new", Image: "ubuntu:22.04",

@@ -27,10 +27,11 @@ type HostContainer struct {
 	State  string `json:"state"`
 }
 
-// HostContainerRuntime is implemented by runtimes that can list/create host containers.
+// HostContainerRuntime is implemented by runtimes that can list/create/start host containers.
 type HostContainerRuntime interface {
 	ListContainers(ctx context.Context) ([]HostContainer, error)
 	CreateContainer(ctx context.Context, name, image string, args []string) error
+	StartContainer(ctx context.Context, container string) error
 }
 
 func containerStateFromStatus(status string) string {
@@ -118,6 +119,30 @@ func (m *ContainerManager) CreateHostContainer(ctx context.Context, name, image 
 	return hr.CreateContainer(ctx, name, image, args)
 }
 
+func (m *ContainerManager) StartHostContainer(ctx context.Context, container string) error {
+	hr, ok := m.runtime.(HostContainerRuntime)
+	if !ok {
+		return fmt.Errorf("container runtime does not support host container start")
+	}
+	return hr.StartContainer(ctx, container)
+}
+
+func (r DockerRuntime) StartContainer(ctx context.Context, container string) error {
+	state, err := r.InspectState(ctx, container)
+	if err != nil {
+		return err
+	}
+	action := "start"
+	if strings.EqualFold(strings.TrimSpace(state), "paused") {
+		action = "unpause"
+	}
+	out, err := execCommandCombined(ctx, r.dockerBin(), action, container)
+	if err != nil {
+		return fmt.Errorf("docker %s %s: %w (%s)", action, container, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -180,6 +205,23 @@ func (d *Daemon) provisionContainer(ctx context.Context, req ProvisionContainerR
 		}
 	}
 	d.markManagedContainer(req.Container)
+	if req.Mode == "existing" {
+		state, err := d.containerMgr.runtime.InspectState(ctx, req.Container)
+		if err != nil {
+			return fail("start", fmt.Errorf("inspect container %s: %w", req.Container, err))
+		}
+		state = strings.ToLower(strings.TrimSpace(state))
+		if state != "running" {
+			if err := d.containerMgr.StartHostContainer(ctx, req.Container); err != nil {
+				caps := ContainerCapabilities{Container: req.Container, ContainerStatus: state, Checked: true, Ready: false, Error: err.Error()}
+				d.containersMu.Lock()
+				d.containers[req.Container] = caps
+				d.containersMu.Unlock()
+				res.Capabilities = caps
+				return fail("start", err)
+			}
+		}
+	}
 	caps, err := d.containerMgr.EnsureContainer(ctx, req.Container)
 	if err != nil {
 		caps.Container = req.Container
