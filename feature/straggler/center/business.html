@@ -210,7 +210,7 @@
   <span class="refresh">每 5s 自动刷新</span>
 </header>
 
-<div class="top-tabs" id="topTabs">
+<div class="top-tabs" id="topTabs" style="display:none;">
   <button id="topHealth" onclick="setTopMode('health')">健康检查</button>
   <button id="topOffline" onclick="setTopMode('offline')">离线压测</button>
   <button id="topOnline" class="active" onclick="setTopMode('online')">在线检测</button>
@@ -528,23 +528,14 @@ function normalizeTopMode(mode) {
   return TOP_MODES.includes(mode) ? mode : 'online';
 }
 function applyTopMode(mode) {
-  mode = normalizeTopMode(mode);
-  topMode = mode;
-  $('topHealth').classList.toggle('active', mode === 'health');
-  $('topOffline').classList.toggle('active', mode === 'offline');
-  $('topOnline').classList.toggle('active', mode === 'online');
-  $('healthView').style.display = mode === 'health' ? '' : 'none';
-  $('offlineView').style.display = mode === 'offline' ? '' : 'none';
-  $('onlineView').style.display = mode === 'online' ? '' : 'none';
-  if (mode === 'health') {
-    loadHealth(false);
-  }
-  if (mode === 'offline') {
-    checkPerfStatus();
-    loadPerfLatest();
-    loadPerfHistory();
-    loadPerfDetect();
-    setOfflineMode(offlineMode);
+  // The business console only hosts online detection now; health check and
+  // offline perf live on the center workflow pages.
+  topMode = 'online';
+  $('healthView').style.display = 'none';
+  $('offlineView').style.display = 'none';
+  $('onlineView').style.display = '';
+  if (location.hash) {
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
   }
 }
 const OFFLINE_SECTIONS = {
@@ -2070,15 +2061,7 @@ $('btnThresholdsDefault').onclick = () => {
 
 initPerfCatalog();
 setPerfButton(false);
-const initialTopMode = normalizeTopMode(location.hash);
-if (location.hash !== '#' + initialTopMode) {
-  if (history.replaceState) {
-    history.replaceState(null, '', '#' + initialTopMode);
-  } else {
-    location.hash = initialTopMode;
-  }
-}
-applyTopMode(initialTopMode);
+applyTopMode('online');
 refresh();
 setInterval(refresh, 5000);
 loadCurrent();

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -111,6 +112,47 @@ func (c *Center) refreshNodeHealth(ctx context.Context, d *Daemon, force bool) h
 	}
 	c.mu.Unlock()
 	return res
+}
+
+func (c *Center) handleAllNodeHealth(w http.ResponseWriter, r *http.Request) {
+	force := r.URL.Query().Get("refresh") == "1" || r.URL.Query().Get("force") == "1"
+	c.mu.Lock()
+	c.ensureNodesLocked()
+	nodes := make([]*Daemon, 0, len(c.nodes))
+	for _, d := range c.nodes {
+		if d != nil && daemonState(d) == "healthy" {
+			nodes = append(nodes, d)
+		}
+	}
+	sort.Slice(nodes, func(i, j int) bool { return nodes[i].Addr() < nodes[j].Addr() })
+	c.mu.Unlock()
+
+	out := make([]nodeHealthView, 0, len(nodes))
+	var refresh []*Daemon
+	for _, d := range nodes {
+		view := nodeHealthView{NodeAddr: d.Addr(), NodeState: daemonState(d)}
+		c.mu.Lock()
+		fetched := d.healthFetchedAt
+		res := d.healthResult
+		c.mu.Unlock()
+		if fetched.IsZero() {
+			view.Health = healthcheck.Result{Available: false, Error: "health check not collected yet"}
+			view.Error = view.Health.Error
+		} else {
+			view.Health = res
+			if !res.Available || res.Error != "" {
+				view.Error = res.Error
+			}
+		}
+		if force || fetched.IsZero() || time.Since(fetched) > healthRefreshInterval {
+			refresh = append(refresh, d)
+		}
+		out = append(out, view)
+	}
+	for _, d := range refresh {
+		go c.refreshNodeHealth(context.Background(), d, force)
+	}
+	writeJSON(w, map[string]any{"nodes": out})
 }
 
 func (c *Center) handleBusinessHealth(w http.ResponseWriter, r *http.Request) {

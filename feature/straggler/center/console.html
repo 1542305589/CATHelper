@@ -12,7 +12,10 @@
   header { background:var(--card); border-bottom:1px solid var(--border); padding:12px 20px; display:flex; align-items:center; gap:12px; }
   header h1 { font-size:16px; margin:0; }
   .refresh { margin-left:auto; color:var(--muted); font-size:12px; }
-  .wrap { max-width:1200px; margin:0 auto; padding:16px 20px; display:flex; flex-direction:column; gap:16px; }
+  .wrap { max-width:1500px; margin:0 auto; padding:16px 20px; display:flex; flex-direction:column; gap:16px; }
+  .home-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.3fr); gap:16px; align-items:start; }
+  @media (max-width:1100px) { .home-grid { grid-template-columns:1fr; } }
+  .home-grid .body { overflow-x:auto; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:10px; }
   .card > h2 { font-size:13px; margin:0; padding:10px 14px; border-bottom:1px solid var(--border); font-weight:600; }
   .body { padding:12px 14px; }
@@ -38,9 +41,26 @@
   .console-link:hover { text-decoration:underline; }
   .daemon-link { color:var(--primary); text-decoration:none; }
   .daemon-link:hover { text-decoration:underline; }
-  .biz-head { display:flex; align-items:center; gap:10px; padding:10px 14px; cursor:pointer; }
+  .biz-head { display:flex; align-items:center; gap:10px; padding:10px 14px; cursor:pointer; flex-wrap:wrap; }
   .biz-head .name { font-weight:600; }
   .del-row { margin-left:auto; }
+  .biz-node-strip { padding:0 14px 10px; }
+  .biz-nodes { display:flex; gap:6px; overflow-x:auto; padding:2px 0 4px; max-width:100%; }
+  .biz-nodes::-webkit-scrollbar { height:6px; }
+  .biz-nodes::-webkit-scrollbar-thumb { background:#cbd5e1; border-radius:999px; }
+  .node-chip { flex:0 0 auto; padding:2px 8px; border-radius:5px; color:#fff; font-size:11px; font-weight:600; font-family:var(--mono); white-space:nowrap; }
+  .workflow-body { display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  .flow-step { flex:1; min-width:220px; display:flex; align-items:center; gap:12px; padding:14px 16px; border:1px solid var(--border); border-radius:10px; text-decoration:none; color:var(--text); background:linear-gradient(135deg,#fff,#f8fafc); transition:all .18s; }
+  .flow-step:hover { border-color:var(--primary); box-shadow:0 4px 16px rgba(37,99,235,.12); transform:translateY(-1px); }
+  .flow-step-num { width:28px; height:28px; border-radius:50%; background:#eff6ff; color:var(--primary); font-weight:700; display:flex; align-items:center; justify-content:center; flex:0 0 auto; }
+  .flow-step-title { font-size:14px; font-weight:600; margin-bottom:2px; }
+  .flow-step-desc { font-size:11px; color:var(--muted); line-height:1.4; }
+  .flow-arrow-anim { flex:0 0 64px; height:24px; position:relative; overflow:hidden; }
+  .flow-arrow-anim::before { content:''; position:absolute; left:4px; right:14px; top:50%; height:2px; background:linear-gradient(90deg,#dbeafe,#60a5fa,#2563eb); transform:translateY(-50%); background-size:200% 100%; animation:flowDash 1.2s linear infinite; }
+  .flow-arrow-anim::after { content:''; position:absolute; right:4px; top:50%; width:9px; height:9px; border-top:2px solid var(--primary); border-right:2px solid var(--primary); transform:translateY(-50%) rotate(45deg); animation:flowHead 1.2s ease-in-out infinite; }
+  @keyframes flowDash { 0% { background-position:100% 0; } 100% { background-position:-100% 0; } }
+  @keyframes flowHead { 0%,100% { transform:translateY(-50%) translateX(-3px) rotate(45deg); opacity:.4; } 50% { transform:translateY(-50%) translateX(3px) rotate(45deg); opacity:1; } }
+  @media (max-width:900px) { .flow-arrow-anim { display:none; } }
   .modal { position:fixed; inset:0; background:rgba(17,24,39,.45); display:none; align-items:center; justify-content:center; z-index:20; }
   .modal.open { display:flex; }
   .modal-card { width:min(760px,94vw); max-height:88vh; overflow:auto; }
@@ -61,32 +81,54 @@
 </header>
 
 <div class="wrap">
-  <div class="card">
-    <h2>节点列表</h2>
-    <div class="body">
-      <div class="row">
-        <input id="nodeIp" placeholder="节点 IP">
-        <input id="nodePort" type="number" placeholder="端口" style="width:100px">
-        <button class="primary" onclick="addNode()">添加节点</button>
+  <div class="home-grid">
+    <div class="card">
+      <h2>节点列表</h2>
+      <div class="body">
+        <div class="row">
+          <input id="nodeIp" placeholder="节点 IP">
+          <input id="nodePort" type="number" placeholder="端口" style="width:100px">
+          <button class="primary" onclick="addNode()">添加节点</button>
+        </div>
+        <div id="nodeList" class="mt"></div>
+        <div class="muted mt">守护进程部署在宿主机，添加业务时通过「节点@容器名」绑定目标容器。</div>
       </div>
-      <div id="nodeList" class="mt"></div>
-      <div class="muted mt">守护进程部署在宿主机，添加业务时通过「节点@容器名」绑定目标容器。</div>
+    </div>
+
+    <div class="card">
+      <h2>业务列表</h2>
+      <div class="body">
+        <div class="row">
+          <input id="bizName" placeholder="业务名称">
+          <input id="bizInterval" type="number" min="60" placeholder="Profiler 周期(秒)" style="width:140px">
+          <input id="bizKPIInterval" type="number" min="5" max="86400" value="60" placeholder="KPI 检测周期(秒)" style="width:160px">
+          <input id="bizTargets" placeholder="节点@容器名，如 192.168.1.10:8080@worker-a（逗号分隔）" style="flex:1; min-width:260px;">
+          <button class="primary" onclick="addBusiness()">添加</button>
+        </div>
+        <div class="muted mt">KPI 检测周期默认 60s；某设备某指标需连续达到配置的异常次数（默认 5 次 active 检测异常）才写入报告并触发 profiler。</div>
+        <div class="muted mt">目标格式：ip:port@container，可逗号分隔多个；只支持宿主机守护进程 + 节点容器目标。</div>
+        <div id="list" class="mt"></div>
+      </div>
     </div>
   </div>
 
   <div class="card">
-    <h2>业务列表</h2>
-    <div class="body">
-      <div class="row">
-        <input id="bizName" placeholder="业务名称">
-        <input id="bizInterval" type="number" min="60" placeholder="Profiler 周期(秒)" style="width:150px">
-        <input id="bizKPIInterval" type="number" min="5" max="86400" value="60" placeholder="KPI 检测周期(秒)" style="width:170px">
-        <input id="bizTargets" placeholder="节点@容器名，如 192.168.1.10:8080@worker-a（逗号分隔）" style="width:460px">
-        <button class="primary" onclick="addBusiness()">添加</button>
-      </div>
-      <div class="muted mt">KPI 检测周期默认 60s；某设备某指标需连续达到配置的异常次数（默认 5 次 active 检测异常）才写入报告并触发 profiler。</div>
-      <div class="muted mt">目标格式：ip:port@container，可逗号分隔多个；只支持宿主机守护进程 + 节点容器目标。</div>
-      <div id="list" class="mt"></div>
+    <h2>检测流程</h2>
+    <div class="body workflow-body">
+      <a class="flow-step" href="/center/healthcheck">
+        <span class="flow-step-num">1</span>
+        <div><div class="flow-step-title">健康检查</div><div class="flow-step-desc">查看所有已匹配节点健康结果与失败原因</div></div>
+      </a>
+      <div class="flow-arrow-anim"></div>
+      <a class="flow-step" href="/center/offline">
+        <span class="flow-step-num">2</span>
+        <div><div class="flow-step-title">离线压测</div><div class="flow-step-desc">选择节点执行离线压测、报告与检测结果</div></div>
+      </a>
+      <div class="flow-arrow-anim"></div>
+      <a class="flow-step" href="/center/online">
+        <span class="flow-step-num">3</span>
+        <div><div class="flow-step-title">在线检测</div><div class="flow-step-desc">进入各业务在线检测控制台</div></div>
+      </a>
     </div>
   </div>
 </div>
@@ -151,6 +193,32 @@ function parseTargetSpec(raw) {
   return { node_addr, container };
 }
 
+function nodeHost(addr) {
+  const s = String(addr || '').trim();
+  const idx = s.lastIndexOf(':');
+  if (idx > 0 && /^\d+$/.test(s.slice(idx + 1))) return s.slice(0, idx);
+  return s;
+}
+const NODE_COLORS = ['#2563eb','#7c3aed','#0891b2','#059669','#d97706','#dc2626','#db2777','#4f46e5','#0f766e','#b45309'];
+function nodeColor(host) {
+  let h = 0;
+  for (let i = 0; i < host.length; i++) h = (h * 31 + host.charCodeAt(i)) >>> 0;
+  return NODE_COLORS[h % NODE_COLORS.length];
+}
+function businessNodeHosts(b) {
+  const seen = new Set();
+  const out = [];
+  const add = addr => {
+    const host = nodeHost(addr);
+    if (!host || seen.has(host)) return;
+    seen.add(host);
+    out.push(host);
+  };
+  for (const t of b.targets || []) add(t.node_addr);
+  for (const d of b.daemons || []) add(d.ip);
+  return out;
+}
+
 function render(list) {
   // 收集展开状态 + 输入框值，刷新时保留（避免 5s 轮询把用户操作冲掉）
   const expanded = new Set();
@@ -186,15 +254,19 @@ function render(list) {
     const badTarget = targetStates.find(ts => !targetReady(ts));
     const badReason = badTarget ? `${badTarget.node_addr}@${badTarget.container}: node=${badTarget.node_state}, container=${badTarget.container_status || 'unknown'}, checked=${badTarget.container_checked}, ready=${badTarget.container_ready}, dynolog_port=${badTarget.dynolog_port || 0}${badTarget.container_error ? ' (' + badTarget.container_error + ')' : ''}` : '';
     const summary = `<span class="badge ${allHealthy ? 'healthy' : 'disconnected'}" title="${escAttr(badReason)}">${allHealthy ? '可触发' : '已冻结'}</span>`;
+    const nodeHosts = businessNodeHosts(b);
+    const nodeChips = nodeHosts.map(ip => `<span class="node-chip" style="background:${nodeColor(ip)}" title="${escAttr(ip)}">${escAttr(ip)}</span>`).join('');
     const card = document.createElement('div');
     card.className = 'card';
     card.innerHTML = `
       <div class="biz-head" onclick="toggleDetail(this)">
         <span class="name">${escAttr(b.name)}</span>
-        <a class="console-link" href="/center/business/${encodeURIComponent(b.name)}/console" onclick="event.stopPropagation()">进入控制台</a>
         <span class="muted">周期 ${b.interval_sec}s · ${(b.targets || []).length} 目标</span>
         ${summary}
         <span class="del-row"><button class="danger" onclick="event.stopPropagation();removeBusiness('${escJS(b.name)}')">删除业务</button></span>
+      </div>
+      <div class="biz-node-strip">
+        <div class="biz-nodes" title="业务节点">${nodeChips || '<span class="muted">暂无节点</span>'}</div>
       </div>
       <div class="body" style="display:${expanded.has(b.name) ? '' : 'none'}">
         <table>

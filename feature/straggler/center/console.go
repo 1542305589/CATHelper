@@ -23,6 +23,33 @@ var businessHTML []byte
 //go:embed chart.umd.min.js
 var chartJS []byte
 
+//go:embed health.html
+var healthHTML []byte
+
+//go:embed offline.html
+var offlineHTML []byte
+
+//go:embed online.html
+var onlineHTML []byte
+
+func serveCenterHTML(w http.ResponseWriter, body []byte) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(body)
+}
+
+func (c *Center) handleHealthConsole(w http.ResponseWriter, r *http.Request) {
+	serveCenterHTML(w, healthHTML)
+}
+
+func (c *Center) handleOfflineConsole(w http.ResponseWriter, r *http.Request) {
+	serveCenterHTML(w, offlineHTML)
+}
+
+func (c *Center) handleOnlineConsole(w http.ResponseWriter, r *http.Request) {
+	serveCenterHTML(w, onlineHTML)
+}
+
 // handleChartJS serves the embedded Chart.js bundle.
 func (c *Center) handleChartJS(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")

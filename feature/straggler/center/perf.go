@@ -222,6 +222,23 @@ func (c *Center) handlePerfConsole(w http.ResponseWriter, r *http.Request) {
 // handlePerfRun triggers the requested tests across all healthy daemons.
 func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
+	c.mu.Lock()
+	b := c.biz[name]
+	if b == nil {
+		c.mu.Unlock()
+		http.Error(w, "business not found", http.StatusNotFound)
+		return
+	}
+	daemons := c.perfHealthyDaemonsLocked(b)
+	c.mu.Unlock()
+	if len(daemons) == 0 {
+		http.Error(w, "no healthy daemons", http.StatusConflict)
+		return
+	}
+	c.runPerfRequest(w, r, name, daemons)
+}
+
+func (c *Center) runPerfRequest(w http.ResponseWriter, r *http.Request, name string, daemons []*Daemon) {
 	var req perf.RunRequest
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -239,20 +256,6 @@ func (c *Center) handlePerfRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(valid) == 0 {
 		http.Error(w, "no valid tests selected", http.StatusBadRequest)
-		return
-	}
-
-	c.mu.Lock()
-	b := c.biz[name]
-	if b == nil {
-		c.mu.Unlock()
-		http.Error(w, "business not found", http.StatusNotFound)
-		return
-	}
-	daemons := c.perfHealthyDaemonsLocked(b)
-	c.mu.Unlock()
-	if len(daemons) == 0 {
-		http.Error(w, "no healthy daemons", http.StatusConflict)
 		return
 	}
 	if len(daemons) < 2 && perfContains(valid, "roce") {
@@ -936,6 +939,10 @@ func (c *Center) handlePerfStop(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "business not found", http.StatusNotFound)
 		return
 	}
+	c.perfStop(w, name)
+}
+
+func (c *Center) perfStop(w http.ResponseWriter, name string) {
 	perfRunMu.Lock()
 	st := perfRuns[name]
 	if st == nil || !st.Running || st.cancel == nil {

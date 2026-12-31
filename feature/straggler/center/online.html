@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>在线检测 · CATHelper 中心节点</title>
+<style>
+  :root { --bg:#f4f5f7; --card:#fff; --border:#e2e4e8; --text:#1f2328; --muted:#6b7280; --primary:#2563eb; --green:#16a34a; --amber:#d97706; --red:#dc2626; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--text); }
+  header { background:var(--card); border-bottom:1px solid var(--border); padding:12px 20px; display:flex; align-items:center; gap:12px; position:sticky; top:0; z-index:10; }
+  header h1 { font-size:16px; margin:0; }
+  .back { color:var(--primary); text-decoration:none; font-size:13px; }
+  .refresh { margin-left:auto; color:var(--muted); font-size:12px; }
+  .wrap { max-width:1200px; margin:0 auto; padding:16px 20px; display:flex; flex-direction:column; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:10px; }
+  .card > h2 { font-size:13px; margin:0; padding:10px 14px; border-bottom:1px solid var(--border); font-weight:600; }
+  .body { padding:12px 14px; }
+  .flow-nav { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:13px; padding:10px 14px; background:var(--card); border:1px solid var(--border); border-radius:10px; }
+  .flow-nav a, .flow-nav span.step { text-decoration:none; color:var(--muted); padding:4px 9px; border-radius:7px; }
+  .flow-nav a:hover { background:#eff6ff; color:var(--primary); }
+  .flow-nav .step.active { background:#eff6ff; color:var(--primary); font-weight:600; }
+  .flow-arrow { color:#93c5fd; font-size:15px; animation:flowArrow 1.2s ease-in-out infinite; }
+  @keyframes flowArrow { 0%,100% { transform:translateX(-2px); opacity:.45; } 50% { transform:translateX(3px); opacity:1; } }
+  .muted { color:var(--muted); font-size:12px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .mt { margin-top:10px; }
+  .biz-card { border:1px solid var(--border); border-radius:10px; margin-top:10px; overflow:hidden; }
+  .biz-card:first-child { margin-top:0; }
+  .biz-head { display:flex; align-items:center; gap:10px; padding:11px 14px; cursor:pointer; background:#f8fafc; flex-wrap:wrap; }
+  .biz-head .name { font-weight:600; }
+  .biz-head .enter { margin-left:auto; }
+  .enter a { display:inline-block; color:#fff; background:var(--primary); text-decoration:none; font-size:12px; padding:6px 11px; border-radius:7px; }
+  .enter a:hover { filter:brightness(.95); }
+  .badge { display:inline-block; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600; color:#fff; }
+  .badge.healthy { background:var(--green); }
+  .badge.disconnected { background:var(--red); }
+  .badge.unmatched { background:var(--amber); }
+  .badge.other { background:#9333ea; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th,td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--border); }
+  th { color:var(--muted); font-weight:600; }
+  .empty { color:var(--muted); font-size:13px; padding:24px; text-align:center; }
+  .biz-body { display:none; padding:10px 14px 12px; }
+  .biz-body.open { display:block; }
+</style>
+</head>
+<body>
+<header>
+  <a class="back" href="/">← 返回中心节点</a>
+  <h1>在线检测</h1>
+  <span class="refresh">每 5s 自动刷新</span>
+</header>
+<div class="wrap">
+  <div class="flow-nav">
+    <a href="/center/healthcheck">健康检查</a>
+    <span class="flow-arrow">→</span>
+    <a href="/center/offline">离线压测</a>
+    <span class="flow-arrow">→</span>
+    <span class="step active">在线检测</span>
+  </div>
+  <div class="card">
+    <h2>在线检测 · 业务列表 <span id="bizCount" class="muted"></span></h2>
+    <div class="body">
+      <div class="muted" style="margin-bottom:10px;">简化视图：仅用于进入对应业务的在线检测控制台。添加/删除业务、添加容器等管理操作请在中心首页完成。</div>
+      <div id="bizList"><div class="empty">加载中…</div></div>
+    </div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function stateLabel(s) {
+  return {healthy:'已匹配', unmatched:'未匹配', other:'已和其他中心匹配', incompatible:'协议不兼容', report_failed:'上报失败', reported_failed:'上报失败', disconnected:'断连'}[s] || s;
+}
+function render(list) {
+  const el = $('bizList');
+  const businesses = list.businesses || [];
+  $('bizCount').textContent = businesses.length ? `（${businesses.length}）` : '';
+  if (!businesses.length) {
+    el.innerHTML = '<div class="empty">暂无业务，请先在中心首页添加业务</div>';
+    return;
+  }
+  const openSet = new Set();
+  document.querySelectorAll('#bizList .biz-card').forEach(card => {
+    if (card.querySelector('.biz-body')?.classList.contains('open')) openSet.add(card.dataset.name);
+  });
+  el.innerHTML = businesses.map(b => {
+    const targetStates = b.target_states || [];
+    const targetReady = ts => ts.node_state === 'healthy' &&
+      String(ts.container_status || '').toLowerCase() === 'running' &&
+      ts.container_checked && ts.container_ready && ts.dynolog_port > 0;
+    const allHealthy = targetStates.length > 0 && targetStates.every(targetReady);
+    const bad = targetStates.find(ts => !targetReady(ts));
+    const badReason = bad ? `${bad.node_addr}@${bad.container}: node=${bad.node_state}, container=${bad.container_status || 'unknown'}, checked=${bad.container_checked}, ready=${bad.container_ready}, dynolog_port=${bad.dynolog_port || 0}${bad.container_error ? ' (' + bad.container_error + ')' : ''}` : '';
+    const rows = (b.targets || []).map(t => {
+      const ts = targetStates.find(x => x.node_addr === t.node_addr && x.container === t.container) || {};
+      const state = ts.node_state || 'disconnected';
+      return `<tr>
+        <td>${esc(t.node_addr)}@${esc(t.container)}</td>
+        <td><span class="badge ${esc(state)}">${esc(stateLabel(state))}</span></td>
+        <td>${esc(ts.container_status || '—')}</td>
+        <td>${ts.container_checked ? (ts.container_ready ? '就绪' : '未就绪') : '未检查'}</td>
+        <td>${ts.dynolog_port || '—'}</td>
+      </tr>`;
+    }).join('');
+    const isOpen = openSet.has(b.name);
+    return `<div class="biz-card" data-name="${esc(b.name)}">
+      <div class="biz-head" onclick="toggleBiz(this)">
+        <span class="name">${esc(b.name)}</span>
+        <span class="badge ${allHealthy ? 'healthy' : 'disconnected'}" title="${esc(badReason)}">${allHealthy ? '可触发' : '已冻结'}</span>
+        <span class="muted">周期 ${b.interval_sec}s · ${(b.targets || []).length} 目标</span>
+        <span class="enter"><a href="/center/business/${encodeURIComponent(b.name)}/console" onclick="event.stopPropagation()">进入在线检测控制台</a></span>
+      </div>
+      <div class="biz-body ${isOpen ? 'open' : ''}">
+        <table>
+          <thead><tr><th>节点@容器名</th><th>节点状态</th><th>容器状态</th><th>容器就绪</th><th>dynolog 端口</th></tr></thead>
+          <tbody>${rows || '<tr><td colspan="5" class="muted">暂无容器</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>`;
+  }).join('');
+}
+function toggleBiz(head) {
+  const body = head.nextElementSibling;
+  if (body) body.classList.toggle('open');
+}
+async function refresh() {
+  try {
+    const r = await fetch('/center/businesses');
+    if (!r.ok) return;
+    render(await r.json());
+  } catch (e) {}
+}
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

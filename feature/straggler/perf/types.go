@@ -244,6 +244,7 @@ type Round struct {
 // RunRequest is the center's POST /center/business/{name}/perf/run body.
 type RunRequest struct {
 	Tests            []string `json:"tests,omitempty"`
+	Nodes            []string `json:"nodes,omitempty"`       // offline center perf: selected node addresses ip:port
 	Device           *int     `json:"device,omitempty"`      // nil = auto free NPU
 	PeerDevice       *int     `json:"peer_device,omitempty"` // nil = auto
 	MatMulSize       int      `json:"matmul_size,omitempty"`
