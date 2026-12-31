@@ -85,7 +85,7 @@ func TestProvisionContainerExistingAndNew(t *testing.T) {
 		t.Fatalf("copiedTo = %+v", rt.copiedTo)
 	}
 	joinedStart := strings.Join(rt.started, "\n")
-	if !strings.Contains(joinedStart, "nohup sh '/tmp/straggler-start-worker-a.sh' > '/tmp/worker-a.log'") {
+	if !strings.Contains(joinedStart, "nohup bash -lc '/tmp/straggler-start-worker-a.sh' > '/tmp/worker-a.log'") {
 		t.Fatalf("started commands = %s", joinedStart)
 	}
 

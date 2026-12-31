@@ -274,7 +274,7 @@ func (d *Daemon) provisionContainer(ctx context.Context, req ProvisionContainerR
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	if _, err := tmp.WriteString(startCmd + "\n"); err != nil {
+	if _, err := tmp.WriteString("#!/bin/bash\n" + startCmd + "\n"); err != nil {
 		_ = tmp.Close()
 		return fail("script", err)
 	}
@@ -288,7 +288,9 @@ func (d *Daemon) provisionContainer(ctx context.Context, req ProvisionContainerR
 	if _, err := d.containerMgr.runtime.Exec(ctx, req.Container, "sh", "-c", prep); err != nil {
 		return fail("script", err)
 	}
-	run := fmt.Sprintf("nohup sh %s > %s 2>&1 < /dev/null &", shellSingleQuote(scriptPath), shellSingleQuote(logPath))
+	// Use a login shell so container environment hooks such as
+	// /etc/profile.d/ascend.sh are sourced before the business command runs.
+	run := fmt.Sprintf("nohup bash -lc %s > %s 2>&1 < /dev/null &", shellSingleQuote(scriptPath), shellSingleQuote(logPath))
 	if err := d.containerMgr.runtime.StartDetached(ctx, req.Container, "sh", "-c", run); err != nil {
 		return fail("start", err)
 	}
