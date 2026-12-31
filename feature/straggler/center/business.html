@@ -67,9 +67,15 @@
   .perf-row label { font-size:13px; display:inline-flex; align-items:center; gap:4px; margin-right:12px; }
   .perf-row input[type=number] { width:96px; }
   .perf-report-frame { width:100%; height:70vh; border:1px solid var(--border); border-radius:8px; background:#fff; }
-  .offline-page { display:flex; flex-direction:column; gap:16px; }
-  .offline-tabs { padding:0 14px; }
-  .offline-tabs button { padding:11px 16px; font-size:14px; }
+  #offlineView { display:grid; grid-template-columns:190px minmax(0,1fr); gap:18px; align-items:start; max-width:1500px; margin:0 auto; padding:16px 20px; }
+  @media (max-width:900px) { #offlineView { grid-template-columns:1fr; } .offline-side-nav { position:static !important; flex-direction:row !important; overflow:auto; } }
+  .offline-side-nav { position:sticky; top:68px; background:var(--card); border:1px solid var(--border); border-radius:10px; padding:8px; display:flex; flex-direction:column; gap:4px; }
+  .offline-side-title { font-size:12px; font-weight:600; color:var(--muted); padding:8px 10px 6px; }
+  .offline-nav-btn { border:none; background:none; text-align:left; padding:10px 12px; border-radius:8px; font-size:13px; color:var(--text); cursor:pointer; border-left:3px solid transparent; transition:all .15s; white-space:nowrap; }
+  .offline-nav-btn:hover { background:#f8fafc; color:var(--primary); border-color:transparent; }
+  .offline-nav-btn.active { background:#eff6ff; color:var(--primary); font-weight:600; border-left-color:var(--primary); }
+  .offline-content { display:flex; flex-direction:column; gap:18px; min-width:0; }
+  .offline-section { scroll-margin-top:76px; min-width:0; }
   .perf-tree, .perf-tree ul { list-style:none; margin:0; padding:0; }
   .perf-tree ul { margin-left:18px; padding-left:18px; border-left:1px solid var(--border); }
   .perf-tree li { position:relative; }
@@ -223,89 +229,90 @@
 </div>
 
 <div class="single-wrap" id="offlineView" style="display:none;">
-  <div class="card">
-    <div class="tabs offline-tabs" id="offlineTabs">
-      <button id="offlineTabTests" class="active" onclick="setOfflineMode('tests')">压测用例集</button>
-      <button id="offlineTabHistory" onclick="setOfflineMode('history')">历史压测结果</button>
-      <button id="offlineTabReport" onclick="setOfflineMode('report')">压测报告</button>
-      <button id="offlineTabDetect" onclick="setOfflineMode('detect')">检测结果</button>
-    </div>
-  </div>
-  <div id="offlineTestsView" class="offline-page">
-    <div class="card">
-      <h2>压测用例集 <span id="perfTreeCount" class="muted"></span></h2>
-      <div class="body">
-        <div id="perfTests" class="perf-tree"></div>
-        <div class="perf-row" style="margin-top:12px">
-          <label>MatMul dtype
-            <select id="perfMatmulDtype">
-              <option value="fp16" selected>FP16</option>
-              <option value="bf16">BF16</option>
-              <option value="fp32">FP32</option>
-            </select>
-          </label>
-          <label>Sin dtype
-            <select id="perfSinDtype">
-              <option value="fp32" selected>FP32</option>
-              <option value="bf16">BF16</option>
-              <option value="fp16">FP16</option>
-            </select>
-          </label>
-        </div>
-        <div class="perf-row" style="margin-top:10px">
-          <button class="primary" id="btnPerfRun" onclick="runPerfTests()">开始压测</button>
-          <span class="muted" id="perfStatus"></span>
-        </div>
-      </div>
-    </div>
-  </div>
-  <div id="offlineHistoryView" class="offline-page" style="display:none;">
-    <div class="card">
-      <h2>历史压测结果 <span id="perfHistoryCount" class="muted"></span></h2>
-      <div class="body">
-        <div class="perf-row" style="margin-bottom:10px; align-items:center;">
-          <button onclick="loadPerfHistory()">刷新历史</button>
-          <button onclick="viewSelectedPerfReport()">查看压测报告</button>
-          <button onclick="viewSelectedPerfDetect()">查看检测结果</button>
-          <span class="muted" id="perfSelectedHint"></span>
-        </div>
-        <div style="overflow:auto; max-height:60vh;">
-          <table>
-            <thead><tr><th>#</th><th>压测时间</th><th>结果 ID</th></tr></thead>
-            <tbody id="perfHistoryBody"></tbody>
-          </table>
-          <div id="perfHistoryEmpty" class="empty">暂无历史结果</div>
+  <aside class="offline-side-nav" id="offlineNav">
+    <div class="offline-side-title">离线压测</div>
+    <button id="offlineTabTests" class="offline-nav-btn active" data-section="offlineTestsView" onclick="setOfflineMode('tests')">压测用例集</button>
+    <button id="offlineTabHistory" class="offline-nav-btn" data-section="offlineHistoryView" onclick="setOfflineMode('history')">历史压测结果</button>
+    <button id="offlineTabReport" class="offline-nav-btn" data-section="offlineReportView" onclick="setOfflineMode('report')">压测报告</button>
+    <button id="offlineTabDetect" class="offline-nav-btn" data-section="offlineDetectView" onclick="setOfflineMode('detect')">检测结果</button>
+  </aside>
+  <div class="offline-content">
+    <div id="offlineTestsView" class="offline-section">
+      <div class="card">
+        <h2>压测用例集 <span id="perfTreeCount" class="muted"></span></h2>
+        <div class="body">
+          <div id="perfTests" class="perf-tree"></div>
+          <div class="perf-row" style="margin-top:12px">
+            <label>MatMul dtype
+              <select id="perfMatmulDtype">
+                <option value="fp16" selected>FP16</option>
+                <option value="bf16">BF16</option>
+                <option value="fp32">FP32</option>
+              </select>
+            </label>
+            <label>Sin dtype
+              <select id="perfSinDtype">
+                <option value="fp32" selected>FP32</option>
+                <option value="bf16">BF16</option>
+                <option value="fp16">FP16</option>
+              </select>
+            </label>
+          </div>
+          <div class="perf-row" style="margin-top:10px">
+            <button class="primary" id="btnPerfRun" onclick="runPerfTests()">开始压测</button>
+            <span class="muted" id="perfStatus"></span>
+          </div>
         </div>
       </div>
     </div>
-  </div>
-  <div id="offlineReportView" class="offline-page" style="display:none;">
-    <div class="card">
-      <h2>压测报告 <span id="perfReportTitle" class="muted"></span></h2>
-      <div class="body">
-        <div class="perf-row" style="margin-bottom:10px; align-items:center;">
-          <button onclick="loadPerfReport()">刷新报告</button>
-          <button onclick="setOfflineMode('history')">选择历史结果</button>
-          <span class="muted" id="perfReportHint"></span>
+    <div id="offlineHistoryView" class="offline-section">
+      <div class="card">
+        <h2>历史压测结果 <span id="perfHistoryCount" class="muted"></span></h2>
+        <div class="body">
+          <div class="perf-row" style="margin-bottom:10px; align-items:center;">
+            <button onclick="loadPerfHistory()">刷新历史</button>
+            <button onclick="viewSelectedPerfReport()">查看压测报告</button>
+            <button onclick="viewSelectedPerfDetect()">查看检测结果</button>
+            <span class="muted" id="perfSelectedHint"></span>
+          </div>
+          <div style="overflow:auto; max-height:60vh;">
+            <table>
+              <thead><tr><th>#</th><th>压测时间</th><th>结果 ID</th></tr></thead>
+              <tbody id="perfHistoryBody"></tbody>
+            </table>
+            <div id="perfHistoryEmpty" class="empty">暂无历史结果</div>
+          </div>
         </div>
-        <iframe id="perfReportFrame" class="perf-report-frame" src="about:blank"></iframe>
       </div>
     </div>
-  </div>
-  <div id="offlineDetectView" class="offline-page" style="display:none;">
-    <div class="card">
-      <h2>检测结果 <span id="perfDetectTitle" class="muted"></span></h2>
-      <div class="body">
-        <div class="perf-row" style="margin-bottom:12px; align-items:center;">
-          <button onclick="loadPerfDetect()">刷新检测</button>
-          <button onclick="setOfflineMode('history')">选择历史结果</button>
-          <label style="display:inline-flex; align-items:center; gap:6px; margin:0 0 0 8px; font-size:13px; cursor:pointer;">
-            <input type="checkbox" id="detectOnlyAnomaly" onchange="renderPerfDetect(lastPerfDetect)" style="width:15px; height:15px; padding:0; margin:0;">
-            仅显示有命中的指标
-          </label>
-          <span class="muted" id="perfDetectHint"></span>
+    <div id="offlineReportView" class="offline-section">
+      <div class="card">
+        <h2>压测报告 <span id="perfReportTitle" class="muted"></span></h2>
+        <div class="body">
+          <div class="perf-row" style="margin-bottom:10px; align-items:center;">
+            <button onclick="loadPerfReport()">刷新报告</button>
+            <button onclick="setOfflineMode('history')">选择历史结果</button>
+            <span class="muted" id="perfReportHint"></span>
+          </div>
+          <iframe id="perfReportFrame" class="perf-report-frame" src="about:blank"></iframe>
         </div>
-        <div id="perfDetectBody" class="detect-wrap"><div class="empty">加载中…</div></div>
+      </div>
+    </div>
+    <div id="offlineDetectView" class="offline-section">
+      <div class="card">
+        <h2>检测结果 <span id="perfDetectTitle" class="muted"></span></h2>
+        <div class="body">
+          <div class="perf-row" style="margin-bottom:12px; align-items:center;">
+            <button onclick="loadPerfDetect()">刷新检测</button>
+            <button onclick="setOfflineMode('history')">选择历史结果</button>
+            <label style="display:inline-flex; align-items:center; gap:6px; margin:0 0 0 8px; font-size:13px; cursor:pointer;">
+              <input type="checkbox" id="detectOnlyAnomaly" onchange="renderPerfDetect(lastPerfDetect)" style="width:15px; height:15px; padding:0; margin:0;">
+              仅显示有命中的指标
+            </label>
+            <span class="muted" id="perfDetectHint"></span>
+          </div>
+          <div id="perfDetectBody" class="detect-wrap"><div class="empty">加载中…</div></div>
+        </div>
       </div>
     </div>
   </div>
@@ -533,30 +540,65 @@ function applyTopMode(mode) {
     loadHealth(false);
   }
   if (mode === 'offline') {
-    setOfflineMode(offlineMode);
     checkPerfStatus();
     loadPerfLatest();
+    loadPerfHistory();
+    loadPerfDetect();
+    setOfflineMode(offlineMode);
   }
 }
+const OFFLINE_SECTIONS = {
+  tests: 'offlineTestsView',
+  history: 'offlineHistoryView',
+  report: 'offlineReportView',
+  detect: 'offlineDetectView',
+};
+let offlineNavLockUntil = 0;
+let offlineNavTicking = false;
+function setActiveOfflineNav(sectionId) {
+  document.querySelectorAll('.offline-nav-btn').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.section === sectionId);
+  });
+  for (const [mode, id] of Object.entries(OFFLINE_SECTIONS)) {
+    if (id === sectionId) offlineMode = mode;
+  }
+}
+function scrollToOfflineSection(sectionId) {
+  const el = $(sectionId);
+  if (!el) return;
+  setActiveOfflineNav(sectionId);
+  offlineNavLockUntil = Date.now() + 700;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function updateOfflineNavOnScroll() {
+  if (topMode !== 'offline') return;
+  const sections = Object.keys(OFFLINE_SECTIONS).map(k => $(OFFLINE_SECTIONS[k])).filter(Boolean);
+  if (!sections.length) return;
+  const marker = window.scrollY + 150;
+  let active = sections[0].id;
+  for (const sec of sections) {
+    const top = sec.getBoundingClientRect().top + window.scrollY;
+    if (top <= marker) active = sec.id;
+  }
+  if (window.scrollY > 0 && window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) {
+    active = sections[sections.length - 1].id;
+  }
+  setActiveOfflineNav(active);
+}
+window.addEventListener('scroll', () => {
+  if (topMode !== 'offline') return;
+  if (offlineNavLockUntil && Date.now() < offlineNavLockUntil) return;
+  if (offlineNavTicking) return;
+  offlineNavTicking = true;
+  requestAnimationFrame(() => {
+    offlineNavTicking = false;
+    updateOfflineNavOnScroll();
+  });
+}, { passive: true });
 function setOfflineMode(mode) {
-  mode = ['tests', 'history', 'report', 'detect'].includes(mode) ? mode : 'tests';
+  mode = Object.prototype.hasOwnProperty.call(OFFLINE_SECTIONS, mode) ? mode : 'tests';
   offlineMode = mode;
-  $('offlineTabTests').classList.toggle('active', mode === 'tests');
-  $('offlineTabHistory').classList.toggle('active', mode === 'history');
-  $('offlineTabReport').classList.toggle('active', mode === 'report');
-  $('offlineTabDetect').classList.toggle('active', mode === 'detect');
-  $('offlineTestsView').style.display = mode === 'tests' ? '' : 'none';
-  $('offlineHistoryView').style.display = mode === 'history' ? '' : 'none';
-  $('offlineReportView').style.display = mode === 'report' ? '' : 'none';
-  $('offlineDetectView').style.display = mode === 'detect' ? '' : 'none';
-  if (mode === 'history') loadPerfHistory();
-  if (mode === 'report') {
-    if (perfSelectedId) loadPerfReport();
-    else loadPerfLatest();
-  }
-  if (mode === 'detect') {
-    loadPerfDetect();
-  }
+  scrollToOfflineSection(OFFLINE_SECTIONS[mode]);
 }
 function setTopMode(mode) {
   mode = normalizeTopMode(mode);
@@ -996,6 +1038,7 @@ function selectPerfHistory(id) {
   });
   $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(id)}&t=${Date.now()}`;
   updatePerfSelectionLabels();
+  loadPerfDetect();
 }
 function viewSelectedPerfReport() {
   if (!perfSelectedId) { toast('请先选择一条历史压测结果', false); return; }
@@ -1005,6 +1048,7 @@ function viewSelectedPerfReport() {
 function viewSelectedPerfDetect() {
   if (!perfSelectedId) { toast('请先选择一条历史压测结果', false); return; }
   setOfflineMode('detect');
+  loadPerfDetect();
 }
 async function loadPerfHistory() {
   try {
@@ -1029,6 +1073,7 @@ function renderPerfRound(round) {
     perfSelectedId = round.id;
     $('perfReportFrame').src = `/center/business/${encodeURIComponent(BIZ)}/perf/report?id=${encodeURIComponent(round.id)}&t=${Date.now()}`;
     updatePerfSelectionLabels();
+    loadPerfDetect();
   }
 }
 async function loadPerfLatest() {
