@@ -528,7 +528,6 @@
       <div class="log-modal-title">容器日志</div>
       <span class="muted" id="logModalMeta"></span>
       <span class="log-modal-actions">
-        <button onclick="refreshBusinessLog()">刷新</button>
         <button onclick="closeBusinessLog()">关闭</button>
       </span>
     </div>
@@ -1392,30 +1391,50 @@ function renderBusinessLogs(b) {
   }).join('');
 }
 let currentLogTarget = null;
-async function loadBusinessLog() {
-  if (!currentLogTarget) return;
+let logPollTimer = null;
+let logFetching = false;
+async function loadBusinessLog(initial) {
+  if (!currentLogTarget || logFetching) return;
+  const target = currentLogTarget;
   const pre = $('logModalContent');
-  pre.textContent = '加载日志中…';
-  const { nodeAddr, container } = currentLogTarget;
+  if (initial) pre.textContent = '加载日志中…';
+  logFetching = true;
   try {
-    const r = await fetch(`/center/business/${encodeURIComponent(BIZ)}/log?node_addr=${encodeURIComponent(nodeAddr)}&container=${encodeURIComponent(container)}&lines=500`);
+    const r = await fetch(`/center/business/${encodeURIComponent(BIZ)}/log?node_addr=${encodeURIComponent(target.nodeAddr)}&container=${encodeURIComponent(target.container)}&lines=500`);
     if (!r.ok) throw new Error((await r.text()) || ('HTTP ' + r.status));
     const d = await r.json();
-    pre.textContent = d.content || '（日志为空）';
-    const body = pre.parentElement;
-    if (body) body.scrollTop = body.scrollHeight;
+    if (!currentLogTarget || currentLogTarget !== target) return;
+    const content = d.content || '（日志为空）';
+    if (pre.textContent !== content) {
+      const body = pre.parentElement;
+      const atBottom = !body || (body.scrollHeight - body.scrollTop - body.clientHeight < 40);
+      pre.textContent = content;
+      if (initial || atBottom) {
+        if (body) body.scrollTop = body.scrollHeight;
+      }
+    }
   } catch (e) {
-    pre.textContent = '加载失败：' + e.message;
+    if (initial && currentLogTarget === target) pre.textContent = '加载失败：' + e.message;
+  } finally {
+    logFetching = false;
+  }
+}
+function stopLogPolling() {
+  if (logPollTimer) {
+    clearInterval(logPollTimer);
+    logPollTimer = null;
   }
 }
 function viewBusinessLog(nodeAddr, container, logPath) {
+  stopLogPolling();
   currentLogTarget = { nodeAddr, container, logPath };
   $('logModalMeta').textContent = `${nodeAddr} @ ${container}${logPath ? ' · ' + logPath : ''}`;
   $('logModal').classList.add('open');
-  loadBusinessLog();
+  loadBusinessLog(true);
+  logPollTimer = setInterval(() => loadBusinessLog(false), 1000);
 }
-function refreshBusinessLog() { loadBusinessLog(); }
 function closeBusinessLog() {
+  stopLogPolling();
   currentLogTarget = null;
   $('logModal').classList.remove('open');
 }
