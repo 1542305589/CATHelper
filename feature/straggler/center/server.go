@@ -37,6 +37,7 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("GET /center/businesses", c.handleListBusinesses)
 	mux.HandleFunc("GET /center/nodes", c.handleListNodes)
 	mux.HandleFunc("GET /center/nodes/containers", c.handleNodeContainers)
+	mux.HandleFunc("GET /center/nodes/images", c.handleNodeImages)
 	mux.HandleFunc("POST /center/nodes", c.handleAddNode)
 	mux.HandleFunc("DELETE /center/nodes", c.handleRemoveNode)
 	mux.HandleFunc("POST /center/nodes/match", c.handleMatchNode)

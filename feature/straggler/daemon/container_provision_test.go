@@ -65,6 +65,22 @@ func TestParseDockerPSOutput(t *testing.T) {
 	}
 }
 
+func TestParseDockerImagesOutput(t *testing.T) {
+	out := []byte("ubuntu\t22.04\tabc123\t77MB\t\n" +
+		"<none>\t<none>\tdeadbeef\t10MB\t\n" +
+		"swr.example.com/team/app\tlatest\tdef456\t1.2GB\t\n")
+	images := parseDockerImagesOutput(out)
+	if len(images) != 2 {
+		t.Fatalf("images = %+v", images)
+	}
+	if images[0].Image != "swr.example.com/team/app:latest" || images[1].Image != "ubuntu:22.04" {
+		t.Fatalf("images = %+v", images)
+	}
+	if images[1].Size != "77MB" || images[1].ID != "abc123" {
+		t.Fatalf("ubuntu image = %+v", images[1])
+	}
+}
+
 func TestProvisionContainerExistingAndNew(t *testing.T) {
 	base := &fakeContainerRuntime{dynoInstalled: true, dynologInstalled: true, msmonitorInstalled: true}
 	rt := &fakeHostRuntime{fakeContainerRuntime: base, logOutput: "hello log"}

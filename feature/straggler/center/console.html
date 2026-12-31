@@ -216,7 +216,7 @@
       </div>
       <div id="wizardStep3" class="wizard-pane" style="display:none;">
         <h3>容器配置</h3>
-        <div class="muted" style="margin-bottom:10px;">每个节点可配置一个或多个容器；可选择宿主机已有容器，或指定镜像和启动参数新建容器。</div>
+        <div class="muted" style="margin-bottom:10px;">每个节点可配置一个或多个容器；可选择宿主机已有容器，或从宿主机镜像列表选择镜像并指定启动参数新建容器。</div>
         <div id="wizardContainers"></div>
       </div>
       <div id="wizardStep4" class="wizard-pane" style="display:none;">
@@ -736,6 +736,9 @@ function newWizRow(nodeAddr) {
     existingList: prev ? prev.existingList : [],
     existingLoaded: prev ? prev.existingLoaded : false,
     existingError: prev ? prev.existingError : '',
+    imageList: prev ? prev.imageList : [],
+    imagesLoaded: prev ? prev.imagesLoaded : false,
+    imageError: prev ? prev.imageError : '',
   };
 }
 function ensureWizRows(nodeAddr) {
@@ -784,13 +787,20 @@ async function ensureWizExistingLoaded() {
   const addrs = wizNodes.map(n => `${n.ip}:${n.port}`).filter(addr => wizSelected.has(addr));
   await Promise.all(addrs.map(async addr => {
     const rows = ensureWizRows(addr);
-    if (rows.every(r => r.existingLoaded)) return;
-    let list = [], err = '';
-    try {
-      const data = await getJSON('/center/nodes/containers?node_addr=' + encodeURIComponent(addr));
-      list = data.containers || [];
-    } catch (e) { err = e.message; }
-    rows.forEach(r => { r.existingList = list; r.existingLoaded = true; r.existingError = err; });
+    if (rows.every(r => r.existingLoaded && r.imagesLoaded)) return;
+    let list = [], images = [], err = '', imgErr = '';
+    const [cRes, iRes] = await Promise.allSettled([
+      getJSON('/center/nodes/containers?node_addr=' + encodeURIComponent(addr)),
+      getJSON('/center/nodes/images?node_addr=' + encodeURIComponent(addr)),
+    ]);
+    if (cRes.status === 'fulfilled') list = cRes.value.containers || [];
+    else err = cRes.reason && cRes.reason.message ? cRes.reason.message : String(cRes.reason);
+    if (iRes.status === 'fulfilled') images = iRes.value.images || [];
+    else imgErr = iRes.reason && iRes.reason.message ? iRes.reason.message : String(iRes.reason);
+    rows.forEach(r => {
+      r.existingList = list; r.existingLoaded = true; r.existingError = err;
+      r.imageList = images; r.imagesLoaded = true; r.imageError = imgErr;
+    });
   }));
 }
 function addWizRow(nodeAddr) {
@@ -825,9 +835,13 @@ function renderWizardStep3() {
         fields = `<input list="${datalistId}" value="${escAttr(r.container)}" placeholder="搜索或选择现有容器" oninput="updateWizRow('${escJS(addr)}','${r.uid}','container',this.value)">
           <datalist id="${datalistId}">${opts}</datalist>${listHint}`;
       } else {
+        const imgListId = 'wizimg-' + r.uid;
+        const imgOpts = (r.imageList || []).map(img => `<option value="${escAttr(img.image)}">${escAttr(img.size || '')}</option>`).join('');
+        const imgHint = r.imagesLoaded && r.imageError ? `<span class="muted">镜像列表加载失败：${escAttr(r.imageError)}</span>` : '';
         fields = `<input value="${escAttr(r.container)}" placeholder="新容器名" oninput="updateWizRow('${escJS(addr)}','${r.uid}','container',this.value)">
-          <input value="${escAttr(r.image)}" placeholder="镜像，如 swr.cn-north-4.myhuaweicloud.com/xxx/image:tag" oninput="updateWizRow('${escJS(addr)}','${r.uid}','image',this.value)">
-          <input value="${escAttr(r.createArgs)}" placeholder="docker run 参数，如 --network host --privileged -v /data:/data" oninput="updateWizRow('${escJS(addr)}','${r.uid}','createArgs',this.value)">`;
+          <input list="${imgListId}" value="${escAttr(r.image)}" placeholder="搜索或选择宿主机镜像" oninput="updateWizRow('${escJS(addr)}','${r.uid}','image',this.value)">
+          <datalist id="${imgListId}">${imgOpts}</datalist>
+          <input value="${escAttr(r.createArgs)}" placeholder="docker run 参数，如 --network host --privileged -v /data:/data" oninput="updateWizRow('${escJS(addr)}','${r.uid}','createArgs',this.value)">${imgHint}`;
       }
       return `<div class="wiz-container-row">
         <select onchange="updateWizRow('${escJS(addr)}','${r.uid}','mode',this.value)">
@@ -915,7 +929,13 @@ function validateWizardStep3() {
       const name = (r.container || '').trim();
       if (!name) return `${n.ip}:${n.port} 有容器未填写名称`;
       if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) return `容器名不合法：${name}`;
-      if (r.mode === 'new' && !(r.image || '').trim()) return `新容器 ${name} 需要填写镜像`;
+      if (r.mode === 'new') {
+        const img = (r.image || '').trim();
+        if (!img) return `新容器 ${name} 需要填写镜像`;
+        if (r.imagesLoaded && !r.imageError && !(r.imageList || []).some(x => x.image === img)) {
+          return `${n.ip}:${n.port} 未找到镜像 ${img}`;
+        }
+      }
       if (r.mode === 'existing' && r.existingLoaded && !(r.existingList || []).some(c => c.name === name)) {
         return `${n.ip}:${n.port} 未找到现有容器 ${name}`;
       }
@@ -946,7 +966,7 @@ async function wizardNext() {
   if (err) { wizSetError(err); return; }
   wizSetError('');
   if (wizStep === 2) {
-    wizSetError('正在读取宿主机容器列表…');
+    wizSetError('正在读取宿主机容器和镜像列表…');
     for (const n of wizNodes) {
       const addr = `${n.ip}:${n.port}`;
       if (wizSelected.has(addr)) ensureWizRows(addr);

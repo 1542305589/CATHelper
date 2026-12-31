@@ -127,6 +127,72 @@ func (m *ContainerManager) StartHostContainer(ctx context.Context, container str
 	return hr.StartContainer(ctx, container)
 }
 
+// HostImage describes one image on the host for the add-business wizard.
+type HostImage struct {
+	Repository string `json:"repository,omitempty"`
+	Tag        string `json:"tag,omitempty"`
+	Image      string `json:"image"`
+	ID         string `json:"id,omitempty"`
+	Size       string `json:"size,omitempty"`
+}
+
+// HostImageRuntime is implemented by runtimes that can list host images.
+type HostImageRuntime interface {
+	ListImages(ctx context.Context) ([]HostImage, error)
+}
+
+func parseDockerImagesOutput(out []byte) []HostImage {
+	images := make([]HostImage, 0)
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		repo := ""
+		tag := ""
+		id := ""
+		size := ""
+		if len(parts) > 0 {
+			repo = strings.TrimSpace(parts[0])
+		}
+		if len(parts) > 1 {
+			tag = strings.TrimSpace(parts[1])
+		}
+		if len(parts) > 2 {
+			id = strings.TrimSpace(parts[2])
+		}
+		if len(parts) > 3 {
+			size = strings.TrimSpace(parts[3])
+		}
+		if repo == "" || repo == "<none>" || tag == "" || tag == "<none>" {
+			continue
+		}
+		images = append(images, HostImage{
+			Repository: repo, Tag: tag, Image: repo + ":" + tag, ID: id, Size: size,
+		})
+	}
+	sort.Slice(images, func(i, j int) bool { return images[i].Image < images[j].Image })
+	return images
+}
+
+func (r DockerRuntime) ListImages(ctx context.Context) ([]HostImage, error) {
+	format := "{{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.Size}}"
+	out, err := execCommandCombined(ctx, r.dockerBin(), "images", "--format", format)
+	if err != nil {
+		return nil, fmt.Errorf("docker images: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return parseDockerImagesOutput(out), nil
+}
+
+func (m *ContainerManager) ListHostImages(ctx context.Context) ([]HostImage, error) {
+	hr, ok := m.runtime.(HostImageRuntime)
+	if !ok {
+		return nil, fmt.Errorf("container runtime does not support host image listing")
+	}
+	return hr.ListImages(ctx)
+}
+
 func (r DockerRuntime) StartContainer(ctx context.Context, container string) error {
 	state, err := r.InspectState(ctx, container)
 	if err != nil {
@@ -338,6 +404,21 @@ func (d *Daemon) handleDaemonHostContainers(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "containers": list})
+}
+
+func (d *Daemon) handleDaemonHostImages(w http.ResponseWriter, r *http.Request) {
+	if !d.requireManagedKey(w, r) {
+		return
+	}
+	if d.containerMgr == nil {
+		d.containerMgr = NewContainerManager(DockerRuntime{}, d.cfg.InstallCacheDir, d.logf)
+	}
+	list, err := d.containerMgr.ListHostImages(r.Context())
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "images": []HostImage{}})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "images": list})
 }
 
 func (d *Daemon) handleDaemonContainerProvision(w http.ResponseWriter, r *http.Request) {

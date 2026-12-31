@@ -56,6 +56,7 @@ func (d *Daemon) httpServer() *http.Server {
 	mux.HandleFunc("POST /daemon/containers/refresh", d.handleDaemonContainersRefresh)
 	mux.HandleFunc("GET /daemon/containers", d.handleDaemonContainers)
 	mux.HandleFunc("GET /daemon/host_containers", requireCenterProtocol(d.handleDaemonHostContainers))
+	mux.HandleFunc("GET /daemon/host_images", requireCenterProtocol(d.handleDaemonHostImages))
 	mux.HandleFunc("POST /daemon/container/provision", requireCenterProtocol(d.handleDaemonContainerProvision))
 	mux.HandleFunc("POST /daemon/container/log", requireCenterProtocol(d.handleDaemonContainerLog))
 	mux.HandleFunc("POST /daemon/unmatch", requireCenterProtocol(d.handleDaemonUnmatch))

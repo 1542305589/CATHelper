@@ -21,6 +21,14 @@ type hostContainer struct {
 	State  string `json:"state"`
 }
 
+type hostImage struct {
+	Repository string `json:"repository,omitempty"`
+	Tag        string `json:"tag,omitempty"`
+	Image      string `json:"image"`
+	ID         string `json:"id,omitempty"`
+	Size       string `json:"size,omitempty"`
+}
+
 type targetProvisionResult struct {
 	OK          bool   `json:"ok"`
 	NodeAddr    string `json:"node_addr"`
@@ -111,6 +119,46 @@ func (c *Center) handleNodeContainers(w http.ResponseWriter, r *http.Request) {
 		out = append(out, hc)
 	}
 	writeJSON(w, map[string]any{"containers": out})
+}
+
+func (c *Center) handleNodeImages(w http.ResponseWriter, r *http.Request) {
+	nodeAddr := strings.TrimSpace(r.URL.Query().Get("node_addr"))
+	if nodeAddr == "" {
+		ip := strings.TrimSpace(r.URL.Query().Get("ip"))
+		port, _ := strconv.Atoi(r.URL.Query().Get("port"))
+		nodeAddr = nodeAddrFromParts(ip, port)
+	}
+	c.mu.Lock()
+	d := c.nodes[nodeAddr]
+	c.mu.Unlock()
+	if d == nil {
+		http.Error(w, "node not found", http.StatusNotFound)
+		return
+	}
+	var resp struct {
+		OK     bool        `json:"ok"`
+		Error  string      `json:"error"`
+		Images []hostImage `json:"images"`
+	}
+	if err := centerDaemonJSON(r.Context(), d, http.MethodGet, "/daemon/host_images", nil, &resp, 30*time.Second); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	if !resp.OK {
+		http.Error(w, resp.Error, http.StatusBadGateway)
+		return
+	}
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	out := make([]hostImage, 0, len(resp.Images))
+	for _, img := range resp.Images {
+		if q != "" && !strings.Contains(strings.ToLower(img.Image), q) &&
+			!strings.Contains(strings.ToLower(img.Repository), q) &&
+			!strings.Contains(strings.ToLower(img.Tag), q) {
+			continue
+		}
+		out = append(out, img)
+	}
+	writeJSON(w, map[string]any{"images": out})
 }
 
 func nodeAddrFromParts(ip string, port int) string {

@@ -27,6 +27,16 @@ func TestProvisionedBusinessCreateAndLog(t *testing.T) {
 			},
 		})
 	})
+	mux.HandleFunc("/daemon/host_images", func(w http.ResponseWriter, r *http.Request) {
+		protocol.Set(w.Header())
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok": true,
+			"images": []map[string]any{
+				{"repository": "ubuntu", "tag": "22.04", "image": "ubuntu:22.04", "id": "abc", "size": "77MB"},
+				{"repository": "swr.example.com/team/app", "tag": "latest", "image": "swr.example.com/team/app:latest", "id": "def", "size": "1.2GB"},
+			},
+		})
+	})
 	mux.HandleFunc("/daemon/container/provision", func(w http.ResponseWriter, r *http.Request) {
 		protocol.Set(w.Header())
 		var req map[string]any
@@ -88,6 +98,10 @@ func TestProvisionedBusinessCreateAndLog(t *testing.T) {
 	list := serveCenter(c, http.MethodGet, "/center/nodes/containers?node_addr="+url.QueryEscape(d.Addr())+"&q=work", "", nil)
 	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), "worker-a") || strings.Contains(list.Body.String(), "other") {
 		t.Fatalf("containers list = %d %s", list.Code, list.Body.String())
+	}
+	imgResp := serveCenter(c, http.MethodGet, "/center/nodes/images?node_addr="+url.QueryEscape(d.Addr())+"&q=team", "", nil)
+	if imgResp.Code != http.StatusOK || !strings.Contains(imgResp.Body.String(), "swr.example.com/team/app:latest") || strings.Contains(imgResp.Body.String(), "ubuntu:22.04") {
+		t.Fatalf("images list = %d %s", imgResp.Code, imgResp.Body.String())
 	}
 	logResp := serveCenter(c, http.MethodGet, "/center/business/biz-new/log?node_addr="+url.QueryEscape(d.Addr())+"&container=worker-a", "", nil)
 	if logResp.Code != http.StatusOK || !strings.Contains(logResp.Body.String(), "log line 1") {
