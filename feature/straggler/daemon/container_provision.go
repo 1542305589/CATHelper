@@ -1,0 +1,307 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+var validContainerNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+func execCommandCombined(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, name, args...).CombinedOutput()
+}
+
+// HostContainer describes one container on the host for the add-business wizard.
+type HostContainer struct {
+	Name   string `json:"name"`
+	Image  string `json:"image"`
+	Status string `json:"status"`
+	State  string `json:"state"`
+}
+
+// HostContainerRuntime is implemented by runtimes that can list/create host containers.
+type HostContainerRuntime interface {
+	ListContainers(ctx context.Context) ([]HostContainer, error)
+	CreateContainer(ctx context.Context, name, image string, args []string) error
+}
+
+func (r DockerRuntime) ListContainers(ctx context.Context) ([]HostContainer, error) {
+	format := "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.State}}"
+	out, err := execCommandCombined(ctx, r.dockerBin(), "ps", "-a", "--format", format)
+	if err != nil {
+		return nil, fmt.Errorf("docker ps: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	containers := make([]HostContainer, 0)
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "\t")
+		hc := HostContainer{}
+		if len(parts) > 0 {
+			hc.Name = strings.TrimSpace(parts[0])
+		}
+		if len(parts) > 1 {
+			hc.Image = strings.TrimSpace(parts[1])
+		}
+		if len(parts) > 2 {
+			hc.Status = strings.TrimSpace(parts[2])
+		}
+		if len(parts) > 3 {
+			hc.State = strings.ToLower(strings.TrimSpace(parts[3]))
+		}
+		if hc.Name != "" {
+			containers = append(containers, hc)
+		}
+	}
+	sort.Slice(containers, func(i, j int) bool { return containers[i].Name < containers[j].Name })
+	return containers, nil
+}
+
+func (r DockerRuntime) CreateContainer(ctx context.Context, name, image string, args []string) error {
+	cmdArgs := []string{"run", "-d", "--name", name}
+	cmdArgs = append(cmdArgs, args...)
+	cmdArgs = append(cmdArgs, image, "sleep", "infinity")
+	out, err := execCommandCombined(ctx, r.dockerBin(), cmdArgs...)
+	if err != nil {
+		return fmt.Errorf("docker run %s: %w (%s)", name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func (m *ContainerManager) ListHostContainers(ctx context.Context) ([]HostContainer, error) {
+	hr, ok := m.runtime.(HostContainerRuntime)
+	if !ok {
+		return nil, fmt.Errorf("container runtime does not support host container listing")
+	}
+	return hr.ListContainers(ctx)
+}
+
+func (m *ContainerManager) CreateHostContainer(ctx context.Context, name, image string, args []string) error {
+	hr, ok := m.runtime.(HostContainerRuntime)
+	if !ok {
+		return fmt.Errorf("container runtime does not support host container creation")
+	}
+	return hr.CreateContainer(ctx, name, image, args)
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// ProvisionContainerRequest is sent by the center when creating a business
+// container: optionally create the container, always manage/install/start
+// dynolog, then write and run the business startup script with a log file.
+type ProvisionContainerRequest struct {
+	Container    string   `json:"container"`
+	Mode         string   `json:"mode,omitempty"` // existing | new
+	Image        string   `json:"image,omitempty"`
+	CreateArgs   []string `json:"create_args,omitempty"`
+	StartCommand string   `json:"start_command,omitempty"`
+	LogPath      string   `json:"log_path,omitempty"`
+}
+
+type ProvisionContainerResult struct {
+	OK           bool                  `json:"ok"`
+	Container    string                `json:"container"`
+	Mode         string                `json:"mode,omitempty"`
+	Stage        string                `json:"stage,omitempty"`
+	Error        string                `json:"error,omitempty"`
+	Capabilities ContainerCapabilities `json:"capabilities,omitempty"`
+	DynologPort  int                   `json:"dynolog_port,omitempty"`
+	ScriptPath   string                `json:"script_path,omitempty"`
+	LogPath      string                `json:"log_path,omitempty"`
+}
+
+func (d *Daemon) provisionContainer(ctx context.Context, req ProvisionContainerRequest) ProvisionContainerResult {
+	req.Container = strings.TrimSpace(req.Container)
+	req.Mode = strings.ToLower(strings.TrimSpace(req.Mode))
+	if req.Mode == "" {
+		req.Mode = "existing"
+	}
+	res := ProvisionContainerResult{Container: req.Container, Mode: req.Mode, LogPath: strings.TrimSpace(req.LogPath)}
+	fail := func(stage string, err error) ProvisionContainerResult {
+		res.OK = false
+		res.Stage = stage
+		if err != nil {
+			res.Error = err.Error()
+		}
+		return res
+	}
+	if !validContainerNamePattern.MatchString(req.Container) {
+		return fail("validate", fmt.Errorf("invalid container name %q", req.Container))
+	}
+	if req.Mode != "existing" && req.Mode != "new" {
+		return fail("validate", fmt.Errorf("mode must be existing or new"))
+	}
+	if d.containerMgr == nil {
+		d.containerMgr = NewContainerManager(DockerRuntime{}, d.cfg.InstallCacheDir, d.logf)
+	}
+	if req.Mode == "new" {
+		req.Image = strings.TrimSpace(req.Image)
+		if req.Image == "" {
+			return fail("validate", fmt.Errorf("image is required for new container"))
+		}
+		if err := d.containerMgr.CreateHostContainer(ctx, req.Container, req.Image, req.CreateArgs); err != nil {
+			return fail("create", err)
+		}
+	}
+	d.markManagedContainer(req.Container)
+	caps, err := d.containerMgr.EnsureContainer(ctx, req.Container)
+	if err != nil {
+		caps.Container = req.Container
+		caps.Checked = true
+		caps.Ready = false
+		caps.Error = err.Error()
+		d.containersMu.Lock()
+		d.containers[req.Container] = caps
+		d.containersMu.Unlock()
+		res.Capabilities = caps
+		return fail("install", err)
+	}
+	port, err := d.containerMgr.EnsureDynolog(ctx, req.Container)
+	if err != nil {
+		caps.Container = req.Container
+		caps.DynologPort = port
+		caps.Checked = true
+		caps.Ready = false
+		caps.Error = err.Error()
+		d.containersMu.Lock()
+		d.containers[req.Container] = caps
+		d.containersMu.Unlock()
+		res.Capabilities = caps
+		res.DynologPort = port
+		return fail("dynolog", err)
+	}
+	caps.Container = req.Container
+	caps.DynologPort = port
+	caps.Checked = true
+	caps.Ready = caps.DynoOK && caps.DynologOK && caps.MsmonitorOK && port > 0
+	caps.Error = ""
+	d.containersMu.Lock()
+	d.containers[req.Container] = caps
+	d.containersMu.Unlock()
+	res.Capabilities = caps
+	res.DynologPort = port
+
+	startCmd := strings.TrimSpace(req.StartCommand)
+	logPath := strings.TrimSpace(req.LogPath)
+	if startCmd == "" {
+		return fail("validate", fmt.Errorf("start_command is required"))
+	}
+	if logPath == "" || !strings.HasPrefix(logPath, "/") || strings.ContainsAny(logPath, "\n\r\x00") {
+		return fail("validate", fmt.Errorf("log_path must be an absolute container path"))
+	}
+	scriptPath := "/tmp/straggler-start-" + sanitizePathToken(req.Container) + ".sh"
+	tmp, err := os.CreateTemp("", "straggler-start-*.sh")
+	if err != nil {
+		return fail("script", err)
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.WriteString(startCmd + "\n"); err != nil {
+		_ = tmp.Close()
+		return fail("script", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fail("script", err)
+	}
+	if err := d.containerMgr.runtime.CopyTo(ctx, tmpPath, req.Container, scriptPath); err != nil {
+		return fail("script", err)
+	}
+	prep := fmt.Sprintf("mkdir -p %s && chmod +x %s", shellSingleQuote(filepath.Dir(logPath)), shellSingleQuote(scriptPath))
+	if _, err := d.containerMgr.runtime.Exec(ctx, req.Container, "sh", "-c", prep); err != nil {
+		return fail("script", err)
+	}
+	run := fmt.Sprintf("nohup sh %s > %s 2>&1 < /dev/null &", shellSingleQuote(scriptPath), shellSingleQuote(logPath))
+	if err := d.containerMgr.runtime.StartDetached(ctx, req.Container, "sh", "-c", run); err != nil {
+		return fail("start", err)
+	}
+	res.OK = true
+	res.ScriptPath = scriptPath
+	res.LogPath = logPath
+	return res
+}
+
+func (d *Daemon) readContainerLog(ctx context.Context, container, logPath string, lines int) (string, error) {
+	container = strings.TrimSpace(container)
+	logPath = strings.TrimSpace(logPath)
+	if !validContainerNamePattern.MatchString(container) {
+		return "", fmt.Errorf("invalid container name %q", container)
+	}
+	if logPath == "" || !strings.HasPrefix(logPath, "/") || strings.ContainsAny(logPath, "\n\r\x00") {
+		return "", fmt.Errorf("log_path must be an absolute container path")
+	}
+	if lines <= 0 {
+		lines = 200
+	}
+	if lines > 2000 {
+		lines = 2000
+	}
+	if d.containerMgr == nil {
+		d.containerMgr = NewContainerManager(DockerRuntime{}, d.cfg.InstallCacheDir, d.logf)
+	}
+	out, err := d.containerMgr.runtime.Exec(ctx, container, "sh", "-c", fmt.Sprintf("tail -n %d %s 2>&1", lines, shellSingleQuote(logPath)))
+	if err != nil {
+		return string(out), err
+	}
+	return string(out), nil
+}
+
+func (d *Daemon) handleDaemonHostContainers(w http.ResponseWriter, r *http.Request) {
+	if !d.requireManagedKey(w, r) {
+		return
+	}
+	if d.containerMgr == nil {
+		d.containerMgr = NewContainerManager(DockerRuntime{}, d.cfg.InstallCacheDir, d.logf)
+	}
+	list, err := d.containerMgr.ListHostContainers(r.Context())
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "containers": []HostContainer{}})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "containers": list})
+}
+
+func (d *Daemon) handleDaemonContainerProvision(w http.ResponseWriter, r *http.Request) {
+	if !d.requireManagedKey(w, r) {
+		return
+	}
+	var req ProvisionContainerRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, `invalid body: {"container","mode","image","create_args","start_command","log_path"}`, http.StatusBadRequest)
+		return
+	}
+	res := d.provisionContainer(r.Context(), req)
+	writeJSON(w, res)
+}
+
+func (d *Daemon) handleDaemonContainerLog(w http.ResponseWriter, r *http.Request) {
+	if !d.requireManagedKey(w, r) {
+		return
+	}
+	var req struct {
+		Container string `json:"container"`
+		Path      string `json:"path"`
+		Lines     int    `json:"lines"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, `invalid body: {"container","path","lines"}`, http.StatusBadRequest)
+		return
+	}
+	content, err := d.readContainerLog(r.Context(), req.Container, req.Path, req.Lines)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error(), "content": content})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "content": content})
+}

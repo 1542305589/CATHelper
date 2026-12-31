@@ -36,6 +36,7 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("GET /center/healthz", c.handleHealthz)
 	mux.HandleFunc("GET /center/businesses", c.handleListBusinesses)
 	mux.HandleFunc("GET /center/nodes", c.handleListNodes)
+	mux.HandleFunc("GET /center/nodes/containers", c.handleNodeContainers)
 	mux.HandleFunc("POST /center/nodes", c.handleAddNode)
 	mux.HandleFunc("DELETE /center/nodes", c.handleRemoveNode)
 	mux.HandleFunc("POST /center/nodes/match", c.handleMatchNode)
@@ -44,6 +45,7 @@ func (c *Center) httpServer() *http.Server {
 	mux.HandleFunc("DELETE /center/business/{name}", c.handleRemoveBusiness)
 	mux.HandleFunc("POST /center/business/{name}/target", c.handleAddBusinessTarget)
 	mux.HandleFunc("DELETE /center/business/{name}/target", c.handleRemoveBusinessTarget)
+	mux.HandleFunc("GET /center/business/{name}/log", c.handleBusinessContainerLog)
 	// Target-only center: legacy business daemon endpoints are intentionally gone.
 	mux.HandleFunc("POST /center/op_metric/{business}/{daemon}", requireDaemonProtocol(c.handleOpMetric))
 	mux.HandleFunc("POST /center/profiler/upload/{business}/{node}/{container}/{round}", requireDaemonProtocol(c.handleProfilerUpload))
@@ -287,6 +289,7 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		KPIAnomalyPersistCount int              `json:"kpi_anomaly_persist_count"`
 		Daemons                []*Daemon        `json:"daemons"`
 		Targets                []BusinessTarget `json:"targets"`
+		Provision              bool             `json:"provision"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 		http.Error(w, `invalid body: {"name","interval_sec","kpi_interval_sec","targets":[{"node_addr":"ip:port","container":"name"}]}`, http.StatusBadRequest)
@@ -344,6 +347,16 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 		t.NodeAddr = strings.TrimSpace(t.NodeAddr)
 		t.Container = strings.TrimSpace(t.Container)
 		t.KPIDir = strings.TrimSpace(t.KPIDir)
+		t.ContainerMode = strings.ToLower(strings.TrimSpace(t.ContainerMode))
+		if t.ContainerMode == "" {
+			t.ContainerMode = "existing"
+		}
+		t.Image = strings.TrimSpace(t.Image)
+		t.StartCommand = strings.TrimSpace(t.StartCommand)
+		t.LogPath = strings.TrimSpace(t.LogPath)
+		for j := range t.CreateArgs {
+			t.CreateArgs[j] = strings.TrimSpace(t.CreateArgs[j])
+		}
 		if t.NodeAddr == "" || t.Container == "" {
 			c.mu.Unlock()
 			http.Error(w, "target requires node_addr and container", http.StatusBadRequest)
@@ -354,6 +367,28 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "target node not found: "+t.NodeAddr, http.StatusBadRequest)
 			return
 		}
+		if req.Provision {
+			if t.ContainerMode != "existing" && t.ContainerMode != "new" {
+				c.mu.Unlock()
+				http.Error(w, "container_mode must be existing or new", http.StatusBadRequest)
+				return
+			}
+			if t.ContainerMode == "new" && t.Image == "" {
+				c.mu.Unlock()
+				http.Error(w, "image is required for new container", http.StatusBadRequest)
+				return
+			}
+			if t.StartCommand == "" {
+				c.mu.Unlock()
+				http.Error(w, "start_command is required", http.StatusBadRequest)
+				return
+			}
+			if t.LogPath == "" || !strings.HasPrefix(t.LogPath, "/") {
+				c.mu.Unlock()
+				http.Error(w, "log_path must be an absolute container path", http.StatusBadRequest)
+				return
+			}
+		}
 		key := t.NodeAddr + "|" + t.Container
 		if seenTargets[key] {
 			c.mu.Unlock()
@@ -361,6 +396,32 @@ func (c *Center) handleAddBusiness(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seenTargets[key] = true
+	}
+	if req.Provision {
+		c.mu.Unlock()
+		results := c.provisionBusinessTargets(r.Context(), req.Targets)
+		failed := false
+		for _, res := range results {
+			if !res.OK {
+				failed = true
+				break
+			}
+		}
+		if failed {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"error":   "container provisioning failed",
+				"results": results,
+			})
+			return
+		}
+		c.mu.Lock()
+		if _, exists := c.biz[req.Name]; exists {
+			c.mu.Unlock()
+			http.Error(w, "business already exists", http.StatusConflict)
+			return
+		}
 	}
 	b := &Business{
 		Name: req.Name, IntervalSec: req.IntervalSec,

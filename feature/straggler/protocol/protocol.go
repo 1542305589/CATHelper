@@ -14,7 +14,7 @@ import (
 const (
 	// Version is the only protocol version this build speaks. Bump it whenever
 	// the center/daemon HTTP contract changes incompatibly.
-	Version = 6
+	Version = 7
 
 	// Header is sent on every center <-> daemon HTTP request and response.
 	Header = "X-CATHelper-Protocol"

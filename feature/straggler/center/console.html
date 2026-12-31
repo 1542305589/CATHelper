@@ -75,6 +75,41 @@
   .modal { position:fixed; inset:0; background:rgba(17,24,39,.45); display:none; align-items:center; justify-content:center; z-index:20; }
   .modal.open { display:flex; }
   .modal-card { width:min(760px,94vw); max-height:88vh; overflow:auto; }
+  .wizard-card { width:min(1020px,96vw); max-height:92vh; display:flex; flex-direction:column; overflow:hidden; }
+  .wizard-head { display:flex; align-items:center; gap:10px; padding:14px 18px; border-bottom:1px solid var(--border); }
+  .wizard-title { font-size:15px; font-weight:700; margin-bottom:3px; }
+  .wizard-steps { display:flex; gap:0; padding:0 18px; border-bottom:1px solid var(--border); background:#f8fafc; }
+  .wizard-step { flex:1; display:flex; align-items:center; gap:7px; padding:11px 6px; font-size:12px; color:var(--muted); border-bottom:2px solid transparent; white-space:nowrap; }
+  .wizard-step span { width:20px; height:20px; border-radius:50%; background:#e5e7eb; color:#6b7280; display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:700; }
+  .wizard-step.active { color:var(--primary); font-weight:600; border-bottom-color:var(--primary); }
+  .wizard-step.active span, .wizard-step.done span { background:var(--primary); color:#fff; }
+  .wizard-body { padding:16px 18px; overflow:auto; flex:1; min-height:280px; }
+  .wizard-foot { display:flex; align-items:center; gap:8px; padding:12px 18px; border-top:1px solid var(--border); background:#fafafa; }
+  .wizard-foot #wizardError { margin-left:auto; text-align:right; }
+  .wizard-pane h3 { font-size:13px; margin:0 0 10px; }
+  .wizard-form { display:grid; grid-template-columns:160px minmax(0,1fr); gap:10px 12px; align-items:center; font-size:13px; }
+  .wizard-form label { color:var(--muted); }
+  .wizard-form input { width:100%; }
+  .wizard-node-list { display:flex; flex-direction:column; gap:8px; }
+  .wizard-node-item { display:flex; align-items:center; gap:10px; padding:10px 12px; border:1px solid var(--border); border-radius:8px; cursor:pointer; font-size:13px; }
+  .wizard-node-item:hover { background:#f8fafc; }
+  .wizard-node-item input { width:15px; height:15px; padding:0; margin:0; }
+  .wizard-node-card { border:1px solid var(--border); border-radius:10px; margin-bottom:12px; overflow:hidden; }
+  .wizard-node-head { display:flex; align-items:center; gap:8px; padding:9px 12px; background:#f8fafc; border-bottom:1px solid var(--border); font-size:13px; font-weight:600; }
+  .wizard-node-body { padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
+  .wiz-container-row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px; border:1px dashed var(--border); border-radius:8px; }
+  .wiz-container-row select { width:110px; }
+  .wiz-container-row input { flex:1; min-width:140px; }
+  .wiz-cmd-card { border:1px solid var(--border); border-radius:10px; margin-bottom:12px; overflow:hidden; }
+  .wiz-cmd-head { padding:9px 12px; background:#f8fafc; border-bottom:1px solid var(--border); font-size:13px; font-weight:600; }
+  .wiz-cmd-body { padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
+  .wiz-cmd-body textarea { width:100%; min-height:150px; border:1px solid var(--border); border-radius:8px; padding:9px 10px; font-family:var(--mono); font-size:12px; line-height:1.5; resize:vertical; }
+  .wiz-cmd-body input { width:100%; }
+  .wiz-field-label { font-size:12px; color:var(--muted); }
+  .wiz-results { margin-top:12px; display:flex; flex-direction:column; gap:6px; }
+  .wiz-result { padding:8px 10px; border-radius:8px; font-size:12px; border:1px solid var(--border); }
+  .wiz-result.ok { background:#f0fdf4; border-color:#bbf7d0; color:#166534; }
+  .wiz-result.fail { background:#fef2f2; border-color:#fecaca; color:#991b1b; }
   .kpi-node { border-top:1px solid var(--border); padding:12px 14px; }
   .kpi-node:first-child { border-top:0; }
   .dev-grid { display:flex; flex-wrap:wrap; gap:8px 14px; margin:8px 0; }
@@ -109,14 +144,9 @@
       <h2>业务列表</h2>
       <div class="body">
         <div class="row">
-          <input id="bizName" placeholder="业务名称">
-          <input id="bizInterval" type="number" min="60" placeholder="Profiler 周期(秒)" style="width:140px">
-          <input id="bizKPIInterval" type="number" min="5" max="86400" value="60" placeholder="KPI 检测周期(秒)" style="width:160px">
-          <input id="bizTargets" placeholder="节点@容器名，如 192.168.1.10:8080@worker-a（逗号分隔）" style="flex:1; min-width:260px;">
-          <button class="primary" onclick="addBusiness()">添加</button>
+          <button class="primary" onclick="openAddBusinessModal()">添加业务</button>
+          <span class="muted">通过分步向导配置业务、节点、容器与启动命令</span>
         </div>
-        <div class="muted mt">KPI 检测周期默认 60s；某设备某指标需连续达到配置的异常次数（默认 5 次 active 检测异常）才写入报告并触发 profiler。</div>
-        <div class="muted mt">目标格式：ip:port@container，可逗号分隔多个；只支持宿主机守护进程 + 节点容器目标。</div>
         <div id="list" class="mt"></div>
       </div>
     </div>
@@ -148,6 +178,59 @@
           <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
         </span>
       </a>
+    </div>
+  </div>
+</div>
+
+<div id="addBizModal" class="modal">
+  <div class="card wizard-card">
+    <div class="wizard-head">
+      <div>
+        <div class="wizard-title">添加业务</div>
+        <div class="muted">分步完成基础信息、节点、容器与启动命令配置</div>
+      </div>
+      <span class="del-row"><button onclick="closeAddBusinessModal()">关闭</button></span>
+    </div>
+    <div class="wizard-steps" id="wizardSteps">
+      <div class="wizard-step active" data-step="1"><span>1</span>基础信息</div>
+      <div class="wizard-step" data-step="2"><span>2</span>选择节点</div>
+      <div class="wizard-step" data-step="3"><span>3</span>容器配置</div>
+      <div class="wizard-step" data-step="4"><span>4</span>启动命令与日志</div>
+    </div>
+    <div class="wizard-body">
+      <div id="wizardStep1" class="wizard-pane">
+        <h3>基础信息</h3>
+        <div class="wizard-form">
+          <label for="wizBizName">业务名称</label>
+          <input id="wizBizName" placeholder="例如 llama3-training">
+          <label for="wizBizInterval">Profiler 周期(秒)</label>
+          <input id="wizBizInterval" type="number" min="60" value="600">
+          <label for="wizBizKPIInterval">KPI 检测周期(秒)</label>
+          <input id="wizBizKPIInterval" type="number" min="5" max="86400" value="60">
+        </div>
+      </div>
+      <div id="wizardStep2" class="wizard-pane" style="display:none;">
+        <h3>选择节点 <span class="muted" id="wizNodeCount"></span></h3>
+        <div class="muted" style="margin-bottom:10px;">从已匹配节点中选择本次业务使用的节点，支持单节点/多节点。</div>
+        <div id="wizardNodeList" class="wizard-node-list"><div class="muted">加载中…</div></div>
+      </div>
+      <div id="wizardStep3" class="wizard-pane" style="display:none;">
+        <h3>容器配置</h3>
+        <div class="muted" style="margin-bottom:10px;">每个节点可配置一个或多个容器；可选择宿主机已有容器，或指定镜像和启动参数新建容器。</div>
+        <div id="wizardContainers"></div>
+      </div>
+      <div id="wizardStep4" class="wizard-pane" style="display:none;">
+        <h3>启动命令与日志</h3>
+        <div class="muted" style="margin-bottom:10px;">每个容器独立配置启动命令和容器内日志路径。命令会写入容器内 .sh 脚本执行；日志路径必须是容器内绝对路径。</div>
+        <div id="wizardCommands"></div>
+        <div id="wizardResults" class="wiz-results"></div>
+      </div>
+    </div>
+    <div class="wizard-foot">
+      <button id="wizardPrev" onclick="wizardPrev()" style="display:none;">上一步</button>
+      <button id="wizardNext" class="primary" onclick="wizardNext()">下一步</button>
+      <button id="wizardSubmit" class="primary" onclick="submitAddBusiness()" style="display:none;">创建业务</button>
+      <span id="wizardError" class="muted"></span>
     </div>
   </div>
 </div>
@@ -327,30 +410,6 @@ function toggleDetail(head) {
   // Only one business can stay expanded at a time.
   document.querySelectorAll('#list .biz-body-wrap').forEach(w => w.classList.remove('open'));
   if (willOpen) wrap.classList.add('open');
-}
-
-async function addBusiness() {
-  const name = $('bizName').value.trim();
-  const interval = parseInt($('bizInterval').value, 10) || 0;
-  const kpiInterval = parseInt($('bizKPIInterval').value, 10);
-  if (!kpiInterval || kpiInterval < 5 || kpiInterval > 86400) return toast('KPI 检测周期需在 [5, 86400] 秒之间', false);
-  const rawTargets = ($('bizTargets').value || '').split(',').map(s => s.trim()).filter(Boolean);
-  const targets = [];
-  for (const s of rawTargets) {
-    const t = parseTargetSpec(s);
-    if (!t) return toast('格式应为 ip:port@容器名', false);
-    targets.push(t);
-  }
-  if (!targets.length) return toast('请至少填写一个容器目标 ip:port@容器名', false);
-  if (!name) return toast('请填写业务名称', false);
-  try {
-    const payload = { name, interval_sec: interval, kpi_interval_sec: kpiInterval, targets };
-    await post('/center/business', payload);
-    toast('已添加业务 ' + name, true);
-    $('bizName').value = ''; $('bizTargets').value = '';
-    refresh();
-    openKPIFilter(name);
-  } catch(e) { toast('添加失败：' + e.message, false); }
 }
 
 async function addNode() {
@@ -649,6 +708,347 @@ async function saveManualKPIFilter() {
   if (!node) return toast('请填写节点名', false);
   const devices = parseDevices($('kpiNewDevices').value);
   await postKPIFilter(kpiBiz, node, devices, false);
+}
+
+// ---- Add business wizard ----
+let wizStep = 1;
+let wizNodes = [];
+let wizSelected = new Set();
+let wizRows = {};
+let wizSeq = 0;
+let wizSubmitting = false;
+
+function wizSetError(msg) { $('wizardError').textContent = msg || ''; }
+function wizNodeByAddr(addr) { return wizNodes.find(n => `${n.ip}:${n.port}` === addr) || null; }
+function newWizRow(nodeAddr) {
+  const prev = (wizRows[nodeAddr] || [])[0];
+  return {
+    uid: 'wizrow-' + (++wizSeq),
+    mode: 'existing',
+    container: '',
+    image: '',
+    createArgs: '',
+    startCommand: '',
+    logPath: '',
+    existingList: prev ? prev.existingList : [],
+    existingLoaded: prev ? prev.existingLoaded : false,
+    existingError: prev ? prev.existingError : '',
+  };
+}
+function ensureWizRows(nodeAddr) {
+  if (!wizRows[nodeAddr] || !wizRows[nodeAddr].length) wizRows[nodeAddr] = [newWizRow(nodeAddr)];
+  return wizRows[nodeAddr];
+}
+function openAddBusinessModal() {
+  wizStep = 1; wizNodes = []; wizSelected = new Set(); wizRows = {}; wizSeq = 0; wizSubmitting = false;
+  $('wizBizName').value = '';
+  $('wizBizInterval').value = '600';
+  $('wizBizKPIInterval').value = '60';
+  $('wizardResults').innerHTML = '';
+  wizSetError('');
+  $('addBizModal').classList.add('open');
+  loadWizardNodes();
+  renderWizardStep();
+}
+function closeAddBusinessModal() {
+  if (wizSubmitting) return;
+  $('addBizModal').classList.remove('open');
+}
+async function loadWizardNodes() {
+  try {
+    const data = await getJSON('/center/nodes');
+    wizNodes = (data.nodes || []).filter(n => n.state === 'healthy');
+    $('wizardNodeList').innerHTML = wizNodes.length ? wizNodes.map(n => {
+      const addr = `${n.ip}:${n.port}`;
+      const checked = wizSelected.has(addr) ? 'checked' : '';
+      return `<label class="wizard-node-item">
+        <input type="checkbox" value="${escAttr(addr)}" ${checked} onchange="toggleWizNode('${escJS(addr)}', this.checked)">
+        <span class="node-chip" style="background:${nodeColor(n.ip)}">${escAttr(n.ip)}</span>
+        <span class="muted">:${n.port}</span>
+        <span class="badge healthy">已匹配</span>
+      </label>`;
+    }).join('') : '<div class="muted">暂无已匹配节点，请先在首页添加并匹配节点</div>';
+    $('wizNodeCount').textContent = wizNodes.length ? `（已选 ${wizSelected.size} / ${wizNodes.length}）` : '';
+  } catch (e) {
+    $('wizardNodeList').innerHTML = '<div class="muted">加载节点失败：' + escAttr(e.message) + '</div>';
+  }
+}
+function toggleWizNode(addr, checked) {
+  if (checked) wizSelected.add(addr); else wizSelected.delete(addr);
+  $('wizNodeCount').textContent = wizNodes.length ? `（已选 ${wizSelected.size} / ${wizNodes.length}）` : '';
+}
+async function ensureWizExistingLoaded() {
+  const addrs = wizNodes.map(n => `${n.ip}:${n.port}`).filter(addr => wizSelected.has(addr));
+  await Promise.all(addrs.map(async addr => {
+    const rows = ensureWizRows(addr);
+    if (rows.every(r => r.existingLoaded)) return;
+    let list = [], err = '';
+    try {
+      const data = await getJSON('/center/nodes/containers?node_addr=' + encodeURIComponent(addr));
+      list = data.containers || [];
+    } catch (e) { err = e.message; }
+    rows.forEach(r => { r.existingList = list; r.existingLoaded = true; r.existingError = err; });
+  }));
+}
+function addWizRow(nodeAddr) {
+  const rows = ensureWizRows(nodeAddr);
+  rows.push(newWizRow(nodeAddr));
+  renderWizardStep3();
+}
+function removeWizRow(nodeAddr, uid) {
+  const rows = wizRows[nodeAddr] || [];
+  if (rows.length <= 1) { wizSetError('每个节点至少保留一个容器'); return; }
+  wizRows[nodeAddr] = rows.filter(r => r.uid !== uid);
+  renderWizardStep3();
+}
+function updateWizRow(nodeAddr, uid, field, value) {
+  const row = (wizRows[nodeAddr] || []).find(r => r.uid === uid);
+  if (!row) return;
+  row[field] = value;
+  if (field === 'mode') renderWizardStep3();
+}
+function renderWizardStep3() {
+  const nodes = wizNodes.filter(n => wizSelected.has(`${n.ip}:${n.port}`));
+  if (!nodes.length) { $('wizardContainers').innerHTML = '<div class="muted">请先选择节点</div>'; return; }
+  $('wizardContainers').innerHTML = nodes.map(n => {
+    const addr = `${n.ip}:${n.port}`;
+    const rows = ensureWizRows(addr);
+    const rowsHtml = rows.map(r => {
+      const datalistId = 'wizlist-' + r.uid;
+      let fields = '';
+      if (r.mode === 'existing') {
+        const opts = (r.existingList || []).map(c => `<option value="${escAttr(c.name)}">${escAttr(c.image || '')} · ${escAttr(c.status || c.state || '')}</option>`).join('');
+        const listHint = r.existingLoaded && r.existingError ? `<span class="muted">容器列表加载失败：${escAttr(r.existingError)}</span>` : '';
+        fields = `<input list="${datalistId}" value="${escAttr(r.container)}" placeholder="搜索或选择现有容器" oninput="updateWizRow('${escJS(addr)}','${r.uid}','container',this.value)">
+          <datalist id="${datalistId}">${opts}</datalist>${listHint}`;
+      } else {
+        fields = `<input value="${escAttr(r.container)}" placeholder="新容器名" oninput="updateWizRow('${escJS(addr)}','${r.uid}','container',this.value)">
+          <input value="${escAttr(r.image)}" placeholder="镜像，如 swr.cn-north-4.myhuaweicloud.com/xxx/image:tag" oninput="updateWizRow('${escJS(addr)}','${r.uid}','image',this.value)">
+          <input value="${escAttr(r.createArgs)}" placeholder="docker run 参数，如 --network host --privileged -v /data:/data" oninput="updateWizRow('${escJS(addr)}','${r.uid}','createArgs',this.value)">`;
+      }
+      return `<div class="wiz-container-row">
+        <select onchange="updateWizRow('${escJS(addr)}','${r.uid}','mode',this.value)">
+          <option value="existing" ${r.mode === 'existing' ? 'selected' : ''}>现有容器</option>
+          <option value="new" ${r.mode === 'new' ? 'selected' : ''}>新建容器</option>
+        </select>
+        ${fields}
+        <button class="danger" onclick="removeWizRow('${escJS(addr)}','${r.uid}')">删除</button>
+      </div>`;
+    }).join('');
+    return `<div class="wizard-node-card">
+      <div class="wizard-node-head">
+        <span class="node-chip" style="background:${nodeColor(n.ip)}">${escAttr(n.ip)}</span>
+        <span class="muted">:${n.port}</span>
+        <span class="muted">（${rows.length} 个容器）</span>
+      </div>
+      <div class="wizard-node-body">${rowsHtml}
+        <div><button onclick="addWizRow('${escJS(addr)}')">+ 添加容器</button></div>
+      </div>
+    </div>`;
+  }).join('');
+}
+function renderWizardStep4() {
+  const nodes = wizNodes.filter(n => wizSelected.has(`${n.ip}:${n.port}`));
+  let html = '';
+  for (const n of nodes) {
+    const addr = `${n.ip}:${n.port}`;
+    const rows = ensureWizRows(addr);
+    for (const r of rows) {
+      if (!r.logPath) r.logPath = '/tmp/straggler-' + (r.container || 'app') + '.log';
+      html += `<div class="wiz-cmd-card">
+        <div class="wiz-cmd-head">
+          <span class="node-chip" style="background:${nodeColor(n.ip)}">${escAttr(n.ip)}</span>
+          <span class="muted">:${n.port}</span> / ${escAttr(r.container)}
+        </div>
+        <div class="wiz-cmd-body">
+          <span class="wiz-field-label">业务启动命令（写入容器内 .sh 并执行）</span>
+          <textarea placeholder="例如：cd /workspace && python train.py --config config.yaml" oninput="updateWizRow('${escJS(addr)}','${r.uid}','startCommand',this.value)">${escAttr(r.startCommand)}</textarea>
+          <span class="wiz-field-label">日志写入位置（容器内绝对路径）</span>
+          <input value="${escAttr(r.logPath)}" placeholder="/tmp/straggler-app.log" oninput="updateWizRow('${escJS(addr)}','${r.uid}','logPath',this.value)">
+        </div>
+      </div>`;
+    }
+  }
+  $('wizardCommands').innerHTML = html || '<div class="muted">请先配置容器</div>';
+}
+function renderWizardStep() {
+  for (let i = 1; i <= 4; i++) {
+    $('wizardStep' + i).style.display = i === wizStep ? '' : 'none';
+  }
+  document.querySelectorAll('#wizardSteps .wizard-step').forEach(el => {
+    const n = parseInt(el.dataset.step, 10);
+    el.classList.toggle('active', n === wizStep);
+    el.classList.toggle('done', n < wizStep);
+  });
+  $('wizardPrev').style.display = wizStep > 1 ? '' : 'none';
+  $('wizardNext').style.display = wizStep < 4 ? '' : 'none';
+  $('wizardSubmit').style.display = wizStep === 4 ? '' : 'none';
+  $('wizardNext').disabled = wizSubmitting;
+  $('wizardPrev').disabled = wizSubmitting;
+  $('wizardSubmit').disabled = wizSubmitting;
+  if (wizStep === 3) renderWizardStep3();
+  if (wizStep === 4) renderWizardStep4();
+}
+function validateWizardStep1() {
+  const name = $('wizBizName').value.trim();
+  const interval = parseInt($('wizBizInterval').value, 10);
+  const kpi = parseInt($('wizBizKPIInterval').value, 10);
+  if (!name) return '请填写业务名称';
+  if (!interval || interval < 60) return 'Profiler 周期需 >= 60 秒';
+  if (!kpi || kpi < 5 || kpi > 86400) return 'KPI 检测周期需在 [5, 86400] 秒之间';
+  return '';
+}
+function validateWizardStep2() {
+  return wizSelected.size > 0 ? '' : '请至少选择一个已匹配节点';
+}
+function validateWizardStep3() {
+  const seen = new Set();
+  for (const n of wizNodes) {
+    const addr = `${n.ip}:${n.port}`;
+    if (!wizSelected.has(addr)) continue;
+    const rows = wizRows[addr] || [];
+    if (!rows.length) return `${n.ip}:${n.port} 至少需要一个容器`;
+    for (const r of rows) {
+      const name = (r.container || '').trim();
+      if (!name) return `${n.ip}:${n.port} 有容器未填写名称`;
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(name)) return `容器名不合法：${name}`;
+      if (r.mode === 'new' && !(r.image || '').trim()) return `新容器 ${name} 需要填写镜像`;
+      if (r.mode === 'existing' && r.existingLoaded && !(r.existingList || []).some(c => c.name === name)) {
+        return `${n.ip}:${n.port} 未找到现有容器 ${name}`;
+      }
+      const key = addr + '|' + name;
+      if (seen.has(key)) return `同一节点存在重复容器：${name}`;
+      seen.add(key);
+    }
+  }
+  return '';
+}
+function validateWizardStep4() {
+  for (const n of wizNodes) {
+    const addr = `${n.ip}:${n.port}`;
+    if (!wizSelected.has(addr)) continue;
+    for (const r of wizRows[addr] || []) {
+      if (!(r.startCommand || '').trim()) return `${n.ip}:${n.port} / ${r.container} 未填写启动命令`;
+      if (!(r.logPath || '').trim().startsWith('/')) return `${n.ip}:${n.port} / ${r.container} 日志路径必须是容器内绝对路径`;
+    }
+  }
+  return '';
+}
+async function wizardNext() {
+  if (wizSubmitting) return;
+  let err = '';
+  if (wizStep === 1) err = validateWizardStep1();
+  else if (wizStep === 2) err = validateWizardStep2();
+  else if (wizStep === 3) err = validateWizardStep3();
+  if (err) { wizSetError(err); return; }
+  wizSetError('');
+  if (wizStep === 2) {
+    wizSetError('正在读取宿主机容器列表…');
+    for (const n of wizNodes) {
+      const addr = `${n.ip}:${n.port}`;
+      if (wizSelected.has(addr)) ensureWizRows(addr);
+    }
+    await ensureWizExistingLoaded();
+    wizSetError('');
+  }
+  if (wizStep < 4) {
+    wizStep++;
+    renderWizardStep();
+  }
+}
+function wizardPrev() {
+  if (wizSubmitting || wizStep <= 1) return;
+  wizSetError('');
+  wizStep--;
+  renderWizardStep();
+}
+function splitShellArgs(s) {
+  const out = [];
+  let cur = '', quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (ch === '\\' && quote === '"' && i + 1 < s.length) cur += s[++i];
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (cur) { out.push(cur); cur = ''; }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+function renderWizardResults(results, fallbackError) {
+  const el = $('wizardResults');
+  if (!results || !results.length) {
+    el.innerHTML = fallbackError ? `<div class="wiz-result fail">${escAttr(fallbackError)}</div>` : '';
+    return;
+  }
+  el.innerHTML = results.map(r => {
+    const name = `${r.node_addr} @ ${r.container}`;
+    if (r.ok) {
+      return `<div class="wiz-result ok">✓ ${escAttr(name)} 准备完成${r.dynolog_port ? `（dynolog 端口 ${r.dynolog_port}）` : ''}，日志：${escAttr(r.log_path || '')}</div>`;
+    }
+    return `<div class="wiz-result fail">✗ ${escAttr(name)} 失败${r.stage ? ` [${escAttr(r.stage)}]` : ''}：${escAttr(r.error || fallbackError || '未知错误')}</div>`;
+  }).join('');
+}
+async function submitAddBusiness() {
+  if (wizSubmitting) return;
+  const err = validateWizardStep4();
+  if (err) { wizSetError(err); return; }
+  const targets = [];
+  for (const n of wizNodes) {
+    const addr = `${n.ip}:${n.port}`;
+    if (!wizSelected.has(addr)) continue;
+    for (const r of wizRows[addr] || []) {
+      targets.push({
+        node_addr: addr,
+        container: r.container.trim(),
+        container_mode: r.mode,
+        image: r.mode === 'new' ? r.image.trim() : '',
+        create_args: r.mode === 'new' ? splitShellArgs(r.createArgs || '') : [],
+        start_command: r.startCommand.trim(),
+        log_path: (r.logPath || '').trim(),
+      });
+    }
+  }
+  const body = {
+    name: $('wizBizName').value.trim(),
+    interval_sec: parseInt($('wizBizInterval').value, 10),
+    kpi_interval_sec: parseInt($('wizBizKPIInterval').value, 10),
+    provision: true,
+    targets,
+  };
+  wizSubmitting = true;
+  renderWizardStep();
+  $('wizardResults').innerHTML = '';
+  wizSetError('正在纳管容器、安装环境、启动 dynolog 并执行启动命令，请稍候…');
+  try {
+    const resp = await fetch('/center/business', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+    });
+    const text = await resp.text();
+    let data = {};
+    try { data = text ? JSON.parse(text) : {}; } catch (e) {}
+    if (resp.ok) {
+      toast('业务创建成功', true);
+      wizSubmitting = false;
+      $('addBizModal').classList.remove('open');
+      refresh();
+      return;
+    }
+    renderWizardResults(data.results || [], data.error || text || ('HTTP ' + resp.status));
+    wizSetError('创建失败，请查看下方失败原因');
+  } catch (e) {
+    wizSetError('创建失败：' + e.message);
+  } finally {
+    wizSubmitting = false;
+    renderWizardStep();
+  }
 }
 
 async function refresh() {

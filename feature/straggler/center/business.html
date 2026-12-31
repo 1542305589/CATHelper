@@ -431,6 +431,14 @@
         </table>
       </div>
     </div>
+
+    <div class="card">
+      <h2>业务容器日志</h2>
+      <div class="body">
+        <div id="bizLogTargets" class="muted">加载中…</div>
+        <pre id="bizLogContent" style="display:none; margin-top:10px; max-height:45vh;"></pre>
+      </div>
+    </div>
   </div>
 
   <div class="col">
@@ -1344,6 +1352,34 @@ function renderDaemons(b) {
     </tr>`;
   }
 }
+function renderBusinessLogs(b) {
+  const el = $('bizLogTargets');
+  if (!el) return;
+  const targets = b.targets || [];
+  if (!targets.length) {
+    el.innerHTML = '<div class="muted">暂无业务容器</div>';
+    return;
+  }
+  el.innerHTML = targets.map(t => `<div class="row" style="margin-bottom:6px; align-items:center;">
+    <span>${esc(t.node_addr)} @ ${esc(t.container)}</span>
+    <span class="muted">日志：${esc(t.log_path || ('/tmp/straggler-' + t.container + '.log'))}</span>
+    <button onclick="viewBusinessLog('${escJS(t.node_addr)}','${escJS(t.container)}')">查看日志</button>
+  </div>`).join('');
+}
+async function viewBusinessLog(nodeAddr, container) {
+  const pre = $('bizLogContent');
+  if (!pre) return;
+  pre.style.display = '';
+  pre.textContent = '加载日志中…';
+  try {
+    const r = await fetch(`/center/business/${encodeURIComponent(BIZ)}/log?node_addr=${encodeURIComponent(nodeAddr)}&container=${encodeURIComponent(container)}&lines=300`);
+    if (!r.ok) throw new Error((await r.text()) || ('HTTP ' + r.status));
+    const d = await r.json();
+    pre.textContent = d.content || '（日志为空）';
+  } catch (e) {
+    pre.textContent = '加载失败：' + e.message;
+  }
+}
 
 function renderHistory(cycles) {
   latestProfilerCycles = cycles || [];
@@ -1915,6 +1951,7 @@ async function refresh() {
     if (!b) { $('title').textContent = '业务不存在'; return; }
     renderStatus(b);
     renderDaemons(b);
+    renderBusinessLogs(b);
   } catch(e) {}
   try {
     const h = await getJSON('/center/business/' + encodeURIComponent(BIZ) + '/history');

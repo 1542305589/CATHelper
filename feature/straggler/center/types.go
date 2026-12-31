@@ -68,9 +68,14 @@ func (d *Daemon) BaseURL() string { return fmt.Sprintf("http://%s:%d", d.IP, d.P
 
 // BusinessTarget binds a business to one container on a host node daemon.
 type BusinessTarget struct {
-	NodeAddr  string `json:"node_addr"`
-	Container string `json:"container"`
-	KPIDir    string `json:"kpi_dir,omitempty"`
+	NodeAddr      string   `json:"node_addr"`
+	Container     string   `json:"container"`
+	KPIDir        string   `json:"kpi_dir,omitempty"`
+	ContainerMode string   `json:"container_mode,omitempty"` // existing | new
+	Image         string   `json:"image,omitempty"`
+	CreateArgs    []string `json:"create_args,omitempty"`
+	StartCommand  string   `json:"start_command,omitempty"`
+	LogPath       string   `json:"log_path,omitempty"`
 }
 
 // Business is one managed training task covering 1..N daemons (globally unique
