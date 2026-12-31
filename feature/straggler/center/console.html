@@ -85,7 +85,7 @@
   .wizard-step.active span, .wizard-step.done span { background:var(--primary); color:#fff; }
   .wizard-body { padding:16px 18px; overflow:auto; flex:1; min-height:280px; }
   .wizard-foot { display:flex; align-items:center; gap:8px; padding:12px 18px; border-top:1px solid var(--border); background:#fafafa; }
-  .wizard-foot #wizardError { margin-left:auto; text-align:right; }
+  .wizard-foot #wizardError { margin-left:auto; text-align:right; color:var(--red) !important; }
   .wizard-pane h3 { font-size:13px; margin:0 0 10px; }
   .wizard-form { display:grid; grid-template-columns:160px minmax(0,1fr); gap:10px 12px; align-items:center; font-size:13px; }
   .wizard-form label { color:var(--muted); }
@@ -266,7 +266,10 @@ function toast(msg, ok) {
 
 async function getJSON(url) {
   const r = await fetch(url);
-  if (!r.ok) throw new Error(r.status);
+  if (!r.ok) {
+    const txt = await r.text().catch(() => '');
+    throw new Error('HTTP ' + r.status + (txt ? ': ' + txt : ''));
+  }
   return r.json();
 }
 async function post(url, body) {
